@@ -64,6 +64,14 @@ The main window is hidden during assist mode. If you move the game window, assis
 
 These are not captured by screen capture. For streaming and recording, use "Show on OBS (for streaming/recording)".
 
+### Recording for review
+
+Turn on "Record the game screen during assist mode (recordings/)". Recording starts when assist mode starts and stops when it ends. The information panels and other overlays are drawn on the video, which is saved to `recordings/` as an mp4 (1920×1080 and 30fps by default, no sound). "Open recordings folder" opens the saved videos. This switch appears when the recording plugin is enabled.
+
+"Recording settings…" lets you choose the frame rate (15, 30 or 60fps), size (720p, 1080p or 1440p) and quality (low, standard or high). It also shows the approximate file size per minute (about 45MB by default). Changed settings are used from the next recording.
+
+Only the game's drawing area is recorded; other windows do not appear. Reading the screen may get slightly slower while recording.
+
 ### Using a capture board
 
 If there is no game window, press "Puyo calibration (capture board)" or "Tetris calibration (capture board)" and click the positions of the board, hold, next and so on as guided.

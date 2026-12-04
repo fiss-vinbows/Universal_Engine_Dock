@@ -28,6 +28,7 @@ from .i18n import Catalog
 # 共通の枠が使う機能の名前
 FEATURE_DEBUG_LOG = "debug_log"  # 認識結果と提案をログに出力する切り替えを出す
 FEATURE_OBS_OVERLAY = "obs_overlay"  # 支援手を OBS のブラウザソースに出す切り替えを出す
+FEATURE_RECORDING = "recording"  # 支援モードの間、ゲームの画面を表示ごと録画する切り替えを出す
 # 仮想コントローラー(uedock/virtual_controller.py)を使ってよい。標準プラグイン plugins/virtual_controller が出す
 FEATURE_VIRTUAL_CONTROLLER = "virtual_controller"
 

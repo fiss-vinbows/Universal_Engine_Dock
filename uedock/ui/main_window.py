@@ -6,12 +6,13 @@
 - シミュレーターのボタン(各ゲームモードが登録したもの)
 - エンジンの登録・プラグイン
 - OBS 出力(OBS 出力プラグインが有効な時だけ。uedock/obs_output.py)
+- 録画(録画プラグインが有効な時だけ。uedock/recording.py)
 - プラグインの拡張(uedock/extension.py)が足す項目と、支援モードの前後の処理
 """
 
 from __future__ import annotations
 
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
 
 from .. import i18n, virtual_controller
 from ..assist import build_requests
@@ -39,11 +40,20 @@ from ..game_mode import (
 )
 from ..obs_output import ObsOutput
 from ..paths import APP_TITLE
-from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY
+from ..recording import (
+    RECORD_DIR,
+    AssistRecorder,
+    load_enabled as load_recording,
+    load_settings as load_recording_settings,
+    save_enabled as save_recording,
+    save_settings as save_recording_settings,
+)
+from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY, FEATURE_RECORDING
 from ..plugin_loader import PluginManager, save_disabled, save_extra_dirs, set_current
 from .engine_dialog import EngineRegistryDialog
 from .obs_dialog import ObsGuideDialog
 from .plugin_dialog import PluginDialog
+from .recording_dialog import RecordingSettingsDialog
 from .toggle_switch import ToggleSwitch
 from .window_dialog import WindowPickDialog
 
@@ -231,6 +241,28 @@ class MainWindow(QtWidgets.QWidget):
         self.debug_log_switch = ToggleSwitch("認識結果と提案をログに出力する(debug_logs/)")
         root.addWidget(self.debug_log_switch)
 
+        # 録画は、録画プラグインが有効な時だけ出す(振り返り用。支援モードの間だけ録る)
+        self.recorder = AssistRecorder(lambda: find_game_window(), parent=self)
+        self.recording_row = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self.recording_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.recording_switch = ToggleSwitch("支援モードの間、ゲームの画面を録画する(recordings/)")
+        self.recording_switch.setToolTip("情報パネル・ガイドなどの表示も重ねて、mp4 で保存します(振り返り用。音は入りません)")
+        self.recording_switch.setChecked(load_recording())
+        self.recording_switch.toggled.connect(save_recording)
+        row.addWidget(self.recording_switch)
+        self.recording_settings_btn = QtWidgets.QPushButton("録画の設定…")
+        self.recording_settings_btn.setToolTip("1秒あたりの枚数・大きさ・画質を選びます")
+        self.recording_settings_btn.clicked.connect(self._edit_recording_settings)
+        row.addWidget(self.recording_settings_btn)
+        self.recording_folder_btn = QtWidgets.QPushButton("録画のフォルダを開く")
+        self.recording_folder_btn.clicked.connect(self._open_recording_folder)
+        row.addWidget(self.recording_folder_btn)
+        self.recording_status = QtWidgets.QLabel()
+        self.recording_status.setWordWrap(True)
+        row.addWidget(self.recording_status, 1)
+        root.addWidget(self.recording_row)
+
         # OBS 出力は、OBS 出力プラグインが有効な時だけ出す。
         # 設定はオン・オフだけ。OBS 側の手順は「OBS の設定のしかた…」にまとめた
         self.obs = ObsOutput(lambda: find_game_window(), parent=self)
@@ -335,6 +367,7 @@ class MainWindow(QtWidgets.QWidget):
         self._simulator_layout.addStretch(1)
         self.simulator_row.setVisible(bool(self.simulator_buttons))
         self.debug_log_switch.setVisible(self.plugins.has_feature(FEATURE_DEBUG_LOG))
+        self.recording_row.setVisible(self.plugins.has_feature(FEATURE_RECORDING))
         obs_allowed = self.plugins.has_feature(FEATURE_OBS_OVERLAY)
         self.obs_row.setVisible(obs_allowed)
         self.obs.set_allowed(obs_allowed)
@@ -517,6 +550,7 @@ class MainWindow(QtWidgets.QWidget):
             self.stop_assist()
             QtWidgets.QMessageBox.warning(self, "支援モードを始められません", str(exc) or type(exc).__name__)
             return False
+        self._start_recording()
         self._set_running(True)
         for ext in extensions:
             ext.started(self, list(self.sessions))
@@ -529,6 +563,7 @@ class MainWindow(QtWidgets.QWidget):
             except Exception:  # noqa: BLE001  拡張の不具合で支援モードを止められなくならないように
                 pass
         sessions, self.sessions = self.sessions, []
+        self._stop_recording()  # 表示が消える前に止める(最後まで表示ごと残す)
         for session in sessions:
             try:
                 session.stop()
@@ -552,6 +587,48 @@ class MainWindow(QtWidgets.QWidget):
             self._poll.start()
         else:
             self._poll.stop()
+
+    # ---- 録画 ----
+
+    def recording_wanted(self) -> bool:
+        return self.plugins.has_feature(FEATURE_RECORDING) and self.recording_switch.isChecked()
+
+    def _start_recording(self) -> None:
+        """支援モードを始めた時に録り始める。始められなくても支援モードは続ける(理由は画面に戻った時に出す)。"""
+        if not self.recording_wanted():
+            return
+        error = self.recorder.start()
+        self.recording_status.setText(
+            f"録画できませんでした: {error}" if error else f"録画しています…({self.recorder.settings.label()})"
+        )
+
+    def _stop_recording(self) -> None:
+        if not self.recorder.recording:
+            return
+        thread = self.recorder.thread
+        path = self.recorder.stop()
+        error = thread.error if thread is not None else ""
+        if error:
+            self.recording_status.setText(f"録画が途中で止まりました: {error}")
+        elif path is not None:
+            fps = thread.grabs_per_second() if thread is not None else 0.0
+            self.recording_status.setText(
+                f"録画を保存しました: {path.name}(1秒あたり約{fps:.0f}枚。設定は {self.recorder.settings.fps}fps)"
+            )
+        else:
+            self.recording_status.setText("録画を保存できませんでした")
+
+    def _edit_recording_settings(self) -> None:
+        dialog = RecordingSettingsDialog(load_recording_settings(), recording=self.recorder.recording, parent=self)
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            settings = dialog.settings()
+            save_recording_settings(settings)
+            if not self.recorder.recording:
+                self.recording_status.setText(f"録画の設定: {settings.label()}")
+
+    def _open_recording_folder(self) -> None:
+        RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(RECORD_DIR)))
 
     # ---- OBS 出力 ----
 

@@ -43,6 +43,7 @@ The names "Universal" and "Dock" come from this idea. The port itself is describ
 - **Engine registration** — add your own or public engines from "Register engines…" (a JSON protocol for Puyo, TBP for Tetris)
 - **Simulators and practice** — Puyo and Tetris simulators, infinite 4-wide REN
 - **OBS output** — send the display to an OBS browser source
+- **Recording** — save the game screen with the overlays as an mp4 during assist mode (for review)
 - **Virtual controller** — control the second player with a virtual controller that games see as a connected Xbox 360 controller (relayed from the keyboard). Requires the [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, installed separately (no longer developed)
 - **Languages** — Japanese and English
 

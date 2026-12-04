@@ -10,6 +10,8 @@ config/
 debug_logs/
 debug_frames*/
 crash_log.txt
+# 録画プラグインの動画(画面の録画なので公開しない)
+recordings/
 
 # 同梱する思考エンジンの実行ファイル(配布物を作る時に置く)
 engines/

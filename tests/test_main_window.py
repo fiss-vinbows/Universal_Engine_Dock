@@ -242,6 +242,62 @@ class MainWindowTest(unittest.TestCase):
         window.start_assist()
         self.assertTrue(started[-1].request.debug_log)
 
+    def test_recording_follows_assist_mode(self) -> None:
+        from uedock.plugin_api import FEATURE_RECORDING, Plugin
+
+        from uedock.recording import RecordingSettings
+
+        class FakeRecorder:
+            def __init__(self) -> None:
+                self.recording = False
+                self.thread = None
+                self.calls: list[str] = []
+                self.error: str | None = None
+                self.settings = RecordingSettings()
+
+            def start(self) -> str | None:
+                self.calls.append("start")
+                self.recording = self.error is None
+                return self.error
+
+            def stop(self):  # noqa: ANN202
+                self.calls.append("stop")
+                self.recording = False
+                return Path("recordings/recording_20261128_093005.mp4")
+
+        window, started = self.make()
+        window.recorder = FakeRecorder()
+        self.assertTrue(window.recording_row.isHidden(), "録画プラグインが無いのに切り替えが出ている")
+        window.recording_switch.setChecked(True)
+        window.start_assist()
+        window.stop_assist()
+        self.assertEqual(window.recorder.calls, [], "録画プラグインが無いのに録った")
+        window.plugins.plugins.append(Plugin(id="recording", name="録画", features=frozenset({FEATURE_RECORDING})))
+        window._rebuild_mode_buttons()
+        self.assertFalse(window.recording_row.isHidden())
+        self.assertTrue(window.start_assist())
+        self.assertEqual(window.recorder.calls, ["start"])
+        window.stop_assist()
+        self.assertEqual(window.recorder.calls, ["start", "stop"])
+        self.assertIn("recording_20261128_093005.mp4", window.recording_status.text())
+        self.assertIn("30fps", window.recording_status.text(), "設定の枚数を出していない")
+        # 切り替えは覚えておく
+        from uedock.recording import load_enabled
+
+        self.assertTrue(load_enabled())
+        window.recording_switch.setChecked(False)
+        self.assertFalse(load_enabled())
+        window.start_assist()
+        window.stop_assist()
+        self.assertEqual(window.recorder.calls, ["start", "stop"], "切り替えを切っても録った")
+        # 録り始められなくても、支援モードは続ける
+        window.recording_switch.setChecked(True)
+        window.recorder.error = "動画のファイルを作れません"
+        self.assertTrue(window.start_assist())
+        self.assertTrue(window.assist_running())
+        self.assertIn("録画できませんでした", window.recording_status.text())
+        window.stop_assist()
+
     def test_solo_tab_uses_only_solo_side(self) -> None:
         window, started = self.make()
         window.tabs.setCurrentIndex(1)
