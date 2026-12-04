@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from PyQt6 import QtCore, QtWidgets
 
-from .. import i18n
+from .. import i18n, virtual_controller
 from ..assist import build_requests
 from ..capture.game_window import (
     CLIENT_SIZE_PRESETS,
@@ -343,6 +343,8 @@ class MainWindow(QtWidgets.QWidget):
         enabled = {p.id for p in self.plugins.enabled}
         for plugin_id, ext in self.extensions.items():
             ext.refresh(self, plugin_id in enabled)
+        # 仮想コントローラーのプラグインを無効にしたら、つないだコントローラーを外す
+        virtual_controller.hub().sync()
 
     # ---- 表示の言語 ----
 
@@ -630,4 +632,5 @@ class MainWindow(QtWidgets.QWidget):
         self.obs.stop()
         for window in self._open_simulators():
             window.close()
+        virtual_controller.hub().disconnect_all()  # 押したままのボタンを離して外す
         super().closeEvent(event)

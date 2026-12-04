@@ -43,6 +43,7 @@ The names "Universal" and "Dock" come from this idea. The port itself is describ
 - **Engine registration** — add your own or public engines from "Register engines…" (a JSON protocol for Puyo, TBP for Tetris)
 - **Simulators and practice** — Puyo and Tetris simulators, infinite 4-wide REN
 - **OBS output** — send the display to an OBS browser source
+- **Virtual controller** — control the second player with a virtual controller that games see as a connected Xbox 360 controller (relayed from the keyboard). Requires the [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, installed separately (no longer developed)
 - **Languages** — Japanese and English
 
 ## Requirements
@@ -150,6 +151,7 @@ The following data is not in the repository. The other features work without it.
 - `uedock/game_mode.py` — where game modes are registered
 - `uedock/plugin_api.py`, `uedock/extension.py` — plugins (`plugins/<name>/plugin.py`)
 - `uedock/engine_registry.py` — engine registration and the choice for each side
+- `uedock/virtual_controller.py`, `uedock/key_relay.py` — virtual controller and keyboard relay (UI in `plugins/virtual_controller/`; spec in [docs/VIRTUAL_CONTROLLER_SPEC.md](docs/VIRTUAL_CONTROLLER_SPEC.md), Japanese)
 - `uedock/ui/` — main window
 - `tests/` — tests. `venv\Scripts\python -m unittest discover -s tests -t .`
 - `tools/build_exe.py` — builds the release (usage at the top of the file)

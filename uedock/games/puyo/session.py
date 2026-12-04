@@ -257,6 +257,13 @@ class PuyoAssistSession(QtCore.QObject):
         elif side in self.overlays:
             self.overlays[side].update_draw_data(data)
 
+    def add_bar_widget(self, widget: QtWidgets.QWidget) -> bool:
+        """上のバーの終了ボタンの右に部品を足す(拡張が session_ready で呼ぶ)。終了ボタンを出す側(primary)でなければ足さずに False。"""
+        if self.badge is None or not self.request.primary:
+            return False
+        self.badge.add_widget(widget)
+        return True
+
     def _show_nameplates(self) -> None:
         """プレイヤー名の帯に、使っているエンジンの名前を重ねる。"""
         if self.solo or self.game_window is None:

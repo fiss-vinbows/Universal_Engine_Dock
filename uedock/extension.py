@@ -12,7 +12,8 @@ Extension を1つずつ作り、有効なものだけを次の時に呼ぶ。ど
 支援モード(ゲームモード)は、AssistRequest.extensions で同じ Extension を受け取り、次の時に呼ぶ。
 - client_options(game, side): 思考エンジンを起動する時に足す設定
 - create_worker(game, side, context): 観測ループを作る時。作ったものを返すと、そのサイドはそれで動く(None なら標準)
-- session_ready(game, session): 観測ループを作り終えて、動かす直前
+- session_ready(game, session): 観測ループを作り終えて、動かす直前。session.add_bar_widget(widget) で、上のバー(「支援モードを終了」の
+  並び)に部品を足せる(足せたら True。ぷよ対テトリスのように2つのゲームモードが動く時は、終了ボタンを出す側だけが足す)
 """
 
 from __future__ import annotations

@@ -2,7 +2,13 @@
 # Universal Engine Dock の PyInstaller 設定。
 # ビルド: tools/build_exe.py を実行する(dist/UniversalEngineDock/ に UniversalEngineDock.exe と必要ファイルを揃える)。
 
+from PyInstaller.utils.hooks import collect_data_files
+
 block_cipher = None
+
+# 仮想コントローラー(uedock/virtual_controller.py)が使う vgamepad の ViGEmClient.dll(64bit だけ)。
+# ドライバーのインストーラー(msi)は同梱しない(利用者が配布元から入れる)
+VGAMEPAD_DLL = collect_data_files("vgamepad", includes=["win/vigem/client/x64/*.dll"])
 
 a = Analysis(
     ["launcher.py"],
@@ -15,9 +21,10 @@ a = Analysis(
         ("assets/opening_6moves.json", "assets"),
         ("assets/cold_clear_beginner.json", "assets"),
         ("assets/icon.ico", "assets"),
-    ],
+    ] + VGAMEPAD_DLL,
     # プラグイン(exe の隣の plugins/)が使う本体のモジュール。exe の中から import できるように入れておく
-    hiddenimports=["uedock.plugin_api", "uedock.game_mode", "uedock.extension"],
+    hiddenimports=["uedock.plugin_api", "uedock.game_mode", "uedock.extension", "uedock.virtual_controller", "uedock.key_relay",
+                   "vgamepad"],
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter", "matplotlib", "scipy", "pandas"],

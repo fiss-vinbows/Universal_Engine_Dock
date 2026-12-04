@@ -191,6 +191,16 @@ class TetrisAssistSession(QtCore.QObject):
             self._window_watch.start(WINDOW_WATCH_MS)
         self._safety.start(SAFETY_TIMEOUT_MS)
 
+    def add_bar_widget(self, widget: QtWidgets.QWidget) -> bool:
+        """上のバーの終了ボタンの右に部品を足す(拡張が session_ready で呼ぶ)。終了ボタンを出す側(primary)でなければ足さずに False。"""
+        if not self.request.primary or not self.badges:
+            return False
+        side = next(iter(self.badges))  # 終了ボタンは最初の側のバーにある
+        badge = self.badges[side]
+        badge.layout().addWidget(widget)
+        badge.place(self.game_window, self.calibrations[side])  # 幅が変わったので置き直す(タイトルバーの中央)
+        return True
+
     def _show_nameplates(self) -> None:
         """プレイヤー名の帯に、使っているエンジンの名前を重ねる。"""
         if self.game_window is None or self.request.layout != LAYOUT_VERSUS:

@@ -47,6 +47,7 @@ Universal Engine Dock は、**ゲームとエンジンの間の口を揃える**
 - **エンジンの登録** — 自作・公開のエンジンを「エンジンの登録…」から足せる(ぷよは独自の JSON 形式、テトリスは TBP 互換)
 - **シミュレーター・練習** — ぷよ・テトリスのシミュレーター、無限中あけREN
 - **OBS 出力** — 表示を OBS のブラウザソースに出す
+- **仮想コントローラー** — ゲームからはつながった Xbox 360 コントローラーに見える仮想のコントローラーで、2人目を操作する(キーボードからの中継)。[ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) ドライバーを別に入れる必要がある(開発は終わっている)
 - **表示の言語** — 日本語・英語
 
 ## 動作環境
@@ -152,6 +153,7 @@ venv\Scripts\pip install -r requirements.txt
 - `uedock/game_mode.py` — ゲームモードの登録口
 - `uedock/plugin_api.py`・`uedock/extension.py` — プラグイン(`plugins/<名前>/plugin.py`)
 - `uedock/engine_registry.py` — エンジンの登録と、サイドごとの選択
+- `uedock/virtual_controller.py`・`uedock/key_relay.py` — 仮想コントローラーとキーボードからの中継(画面は `plugins/virtual_controller/`。仕様は [docs/VIRTUAL_CONTROLLER_SPEC.md](docs/VIRTUAL_CONTROLLER_SPEC.md))
 - `uedock/ui/` — メイン画面
 - `tests/` — テスト。`venv\Scripts\python -m unittest discover -s tests -t .`
 - `tools/build_exe.py` — 配布物の作成(使い方はファイルの先頭)

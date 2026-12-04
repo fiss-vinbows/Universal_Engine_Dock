@@ -72,7 +72,9 @@ KASUGAI_CRATES = ["serde", "serde_core", "serde_json", "serde_spanned", "itoa", 
 CARGO_SOURCES = Path.home() / ".cargo" / "registry" / "src"
 
 # exe に入れるパッケージと、そのライセンス文の入った dist-info の名前(先頭一致)
-BUNDLED_PACKAGES = ["pyqt6-", "pyqt6_qt6-", "pyqt6_sip-", "numpy-", "opencv_python-", "mss-", "pillow-"]
+BUNDLED_PACKAGES = ["pyqt6-", "pyqt6_qt6-", "pyqt6_sip-", "numpy-", "opencv_python-", "mss-", "pillow-", "vgamepad-"]
+# パッケージの dist-info に入っていないライセンス文(vgamepad に入っている ViGEmClient.dll。MIT)
+EXTRA_LICENSES = sorted((ROOT / "tools" / "third_party_licenses").glob("*.txt"))
 
 
 def check_engines() -> None:
@@ -209,6 +211,12 @@ def copy_licenses(target: Path) -> None:
             shutil.copy2(f, target / f"{name}-{rel}")
 
 
+def copy_extra_licenses(target: Path) -> None:
+    """tools/third_party_licenses/ のライセンス文を licenses/ に写す。"""
+    for f in EXTRA_LICENSES:
+        shutil.copy2(f, target / f.name)
+
+
 def copy_engine_licenses(target: Path) -> None:
     """同梱する思考エンジンと、その中に入る Rust のライブラリのライセンス文を licenses/ に写す。"""
     for src, name in ENGINE_LICENSES:
@@ -253,6 +261,7 @@ def main() -> None:
     shutil.copy2(ROOT / "assets" / "icon.png", DIST / "assets" / "icon.png")  # README の絵
     copy_distributable_plugins(ROOT / "plugins", DIST / "plugins")
     copy_licenses(DIST / "licenses")
+    copy_extra_licenses(DIST / "licenses")
     copy_engine_licenses(DIST / "licenses")
     print(f"配布物: {DIST}")
     print(f"zip: {make_zip(version)}")
