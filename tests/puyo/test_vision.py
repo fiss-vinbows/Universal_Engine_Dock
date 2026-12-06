@@ -281,6 +281,74 @@ class AllClearBannerTest(unittest.TestCase):
         rows = cells_to_text(b.cells).splitlines()
         self.assertEqual(rows[2:6], ["......"] * 4, "文字を黄ぷよ・おじゃまと読んだ")
 
+    def test_translucent_gray_blocks_over_banner_are_garbage(self) -> None:
+        # ぷよ対テトリスの灰色のブロックは半透明で、「全消し」の文字が透けて見える。文字の画素として除いて空と読むと、
+        # 上に積んだブロックも浮いているとして確定盤面から外れ、塞がった列の向こうへ動かそうとした(2026-12-06)
+        from uedock.games.puyo.capture.geometry import BoardGeometry
+        from uedock.games.puyo.vision.banner_detector import AllClearBannerDetector
+        from uedock.games.puyo.vision.board_reader import WARP_CELL_PX
+
+        img = cv2.imread(str(FIXTURES / "board_all_clear_banner_empty.png"))
+        h, w = img.shape[:2]
+        geo = BoardGeometry(((0, WARP_CELL_PX), (w, WARP_CELL_PX), (w, h), (0, h)))
+        px = WARP_CELL_PX
+        scene = img.copy()
+        col = 3  # 4列目
+        for row in range(1, 13):  # 12段目〜1段目(画像の row 0 は13段目の帯)
+            y0, x0 = row * px, col * px  # 画像の row 0 は13段目の帯なので、盤面の row とそろう
+            cell = scene[y0 : y0 + px, x0 : x0 + px].astype(np.float32)
+            # 半透明の灰色(下の絵と文字が透ける)
+            scene[y0 : y0 + px, x0 : x0 + px] = (cell * 0.35 + np.array([175, 175, 175]) * 0.65).astype(np.uint8)
+        b = read_board(scene, geo, banner_detector=AllClearBannerDetector())
+        self.assertGreater(b.banner_score, 0.0, "文字を見つけていない")
+        self.assertEqual([b.cells[r][col] for r in range(1, 13)], [GARBAGE] * 12, cells_to_text(b.cells))
+        # ほかの列の文字は今までどおり空(12段目は窒息点の×があり、この見本では赤と読むので見ない)
+        for c in (0, 1, 2, 4, 5):
+            self.assertEqual({b.cells[r][c] for r in range(2, 13)}, {EMPTY}, cells_to_text(b.cells))
+
+    def test_block_in_ink_heavy_cell_found_by_learned_background(self) -> None:
+        # 文字のインクでほぼ埋まるマス(「消」の字の下の 4列目10段目など)は、背景の色ではブロックの有無を決められず、
+        # 空と読んで置きミスした(2026-12-06 19:39)。文字の下が空の時の見た目を覚え、それと違えばブロックとする
+        from uedock.games.puyo.capture.geometry import BoardGeometry
+        from uedock.games.puyo.vision.banner_detector import AllClearBannerDetector
+        from uedock.games.puyo.vision.board_reader import BANNER_GARBAGE_BG_PX_MIN, BANNER_REF_STILL_FRAMES, WARP_CELL_PX
+
+        img = cv2.imread(str(FIXTURES / "board_all_clear_banner_empty.png"))
+        h, w = img.shape[:2]
+        geo = BoardGeometry(((0, WARP_CELL_PX), (w, WARP_CELL_PX), (w, h), (0, h)))
+        px = WARP_CELL_PX
+        det = AllClearBannerDetector()
+        for _ in range(BANNER_REF_STILL_FRAMES + 2):  # 空の盤面の文字を約1秒見て覚える
+            clean = read_board(img, geo, banner_detector=det)
+        self.assertGreater(clean.banner_score, 0.0, "文字を見つけていない")
+        # 文字のインクでほぼ埋まり、背景の色では決められないマスを選ぶ(12段目は×があるので除く)
+        ink = det.ink_area(img.shape, det.active)
+        cands = [
+            (int((~ink[r * px : r * px + px, c * px : c * px + px]).sum()), r, c)
+            for r in range(2, 13)
+            for c in range(6)
+            if ink[r * px : r * px + px, c * px : c * px + px].any()
+        ]
+        n_bg, row, col = min(cands)
+        self.assertLess(n_bg, BANNER_GARBAGE_BG_PX_MIN)
+        scene = img.copy()
+        cell = scene[row * px : row * px + px, col * px : col * px + px].astype(np.float32)
+        scene[row * px : row * px + px, col * px : col * px + px] = (cell * 0.35 + np.array([175, 175, 175]) * 0.65).astype(np.uint8)
+
+        # 覚えていない検出器では決められず空のまま(覚えた見た目が効いていることの確認)
+        fresh = read_board(scene, geo, banner_detector=AllClearBannerDetector())
+        self.assertEqual(fresh.cells[row][col], EMPTY, cells_to_text(fresh.cells))
+        b = read_board(scene, geo, banner_detector=det)
+        self.assertEqual(b.cells[row][col], GARBAGE, cells_to_text(b.cells))
+        # ほかの文字のマスは空のまま
+        for r in range(2, 13):
+            for c in range(6):
+                if (r, c) != (row, col):
+                    self.assertEqual(b.cells[r][c], EMPTY, f"{r},{c}\n" + cells_to_text(b.cells))
+        # ブロックが無くなれば空に戻る
+        again = read_board(img, geo, banner_detector=det)
+        self.assertEqual(again.cells[row][col], EMPTY, cells_to_text(again.cells))
+
     def test_tracked_banner_survives_heavy_occlusion(self) -> None:
         # 一度検出した文字は、ぷよに大きく隠れて一致度が閾値を下回っても、インクの画素が一致する間は
         # 除き続ける

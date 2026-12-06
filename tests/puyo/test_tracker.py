@@ -1054,6 +1054,59 @@ class TrackerFlowTest(unittest.TestCase):
         self.assertEqual(f.tracker.current_pair, (P, B))
         self.assertIn("盤面から設置を検出", [e.detail for e in f.events if e.kind == "spawn"][-1])
 
+    def test_same_pair_waits_while_garbage_falls(self) -> None:
+        # 枠が同じ組ぷよの並び(PB,PB)の時に、置いた後でおじゃまが降ってきた。ゲームはおじゃまを降らせ終わってから次の組ぷよを
+        # 出すのに、降ってくるブロックが出現位置の「×」に重なって赤に見えたのを出現の証拠として数え、約1秒早く手番を進めた(2026-12-06)
+        f = Feeder()
+        f.feed(grid([]), (R, Y), (P, B), seconds=SETTLE_SECONDS + 0.1)
+        f.feed(grid([]), (P, B), (P, B), frames=NEXT_STABLE_FRAMES)
+        f.falling(grid([]), (R, Y), (P, B), (P, B), frames=1)  # spawn 1: 操作中 RY、枠は PB,PB
+        f.feed(grid([]), (P, B), (P, B), pending=6, seconds=SETTLE_SECONDS + 0.1)  # 予告 6
+        f.feed(grid(["RY...."]), (P, B), (P, B), pending=6, seconds=0.2)  # RY 設置(枠は変わらない)
+        self.assertEqual(f.kinds().count("spawn"), 1)
+        # 予告が 0 になり、おじゃまが降り始める(実機では予告が消えてから約0.2秒後にブロックが×に重なった)
+        f.feed(grid(["RY...."]), (P, B), (P, B), pending=0, seconds=0.3)
+        self.assertEqual(f.kinds().count("spawn"), 1)
+        # 上の方に浮いたブロックと、出現位置の赤(×に重なったブロック)
+        falling = grid(["RY...."])
+        falling[3] = [GB] * COLS
+        falling[1][2] = R
+        f.feed(falling, (P, B), (P, B), pending=0, seconds=0.5)
+        self.assertEqual(f.kinds().count("spawn"), 1, "おじゃまが降っている間に手番を進めた")
+        # おじゃまが積みに乗った(浮いているブロックが無い)後に、新しい組ぷよの証拠が見えれば進める
+        landed = grid(["RY####", "######"])
+        landed[1][2] = R
+        f.feed(landed, (P, B), (P, B), pending=0, frames=8)
+        self.assertEqual(f.kinds().count("spawn"), 2)
+        self.assertIn("盤面から設置を検出", [e.detail for e in f.events if e.kind == "spawn"][-1])
+
+    def test_same_pair_attack_effect_is_not_evidence(self) -> None:
+        # 枠が同じ組ぷよの並び(YP,YP)の時に、相手の攻撃の光が盤面の上の方に重なった。光は読めないマスになり、時々ネクストの色
+        # (紫・黄)に読める。それを足し合わせて、組ぷよが出る約0.2秒前に手番を進め、送ったキーが1つ効かなかった(2026-12-06)
+        f = Feeder()
+        f.feed(grid([]), (R, B), (Y, P), seconds=SETTLE_SECONDS + 0.1)
+        f.feed(grid([]), (Y, P), (Y, P), frames=NEXT_STABLE_FRAMES)
+        f.falling(grid([]), (R, B), (Y, P), (Y, P), frames=1)  # spawn 1: 操作中 RB、枠は YP,YP
+        f.feed(grid(["RB...."]), (Y, P), (Y, P), frames=2)  # RB 設置(枠は変わらない)
+        self.assertEqual(f.kinds().count("spawn"), 1)
+        # 光が重なった画面(読めないマス)と、光が紫・黄に読めた画面が入れ替わりに来る
+        light = grid(["RB...."])
+        light[1][3] = light[3][2] = "unknown"
+        purple = grid(["RB...."])
+        purple[2][4] = P
+        yellow = grid(["RB...."])
+        yellow[1][2] = Y
+        for _ in range(6):
+            for cells in (light, purple, light, yellow):
+                f.feed(cells, (Y, P), (Y, P), frames=1)
+        self.assertEqual(f.kinds().count("spawn"), 1, "攻撃の光を組ぷよの出現と読んで手番を進めた")
+        # 光が去り、本物の組ぷよが上に見え続ければ進める
+        real = grid(["RB...."])
+        real[1][2], real[0][2] = P, Y
+        f.feed(real, (Y, P), (Y, P), frames=4)
+        self.assertEqual(f.kinds().count("spawn"), 2)
+        self.assertIn("盤面から設置を検出", [e.detail for e in f.events if e.kind == "spawn"][-1])
+
     def test_three_identical_pairs_red_outside_spawn_cell_is_not_evidence(self) -> None:
         # 赤を数えるのは出現位置の1マスだけ。上の方の別の列に赤が見えても(攻撃の演出など)、ネクストに赤が無ければ進めない
         f = Feeder()

@@ -178,6 +178,61 @@ class ChainScoreTest(unittest.TestCase):
         self.assertEqual(len(finals), 1, finals)
         self.assertIn("21,260点 / 再現 8連鎖 21,260点 差 +0点", finals[0])
 
+    def test_spawn_before_chain_end_closes_the_chain(self) -> None:
+        # 次の組ぷよの出現と連鎖の終わりが同じ観測で見え、出現を先に受けた。終わりの時刻が無く確定できず、
+        # 次の組ぷよの下キーの点(+8)と次の連鎖(6連鎖)まで前の連鎖(1連鎖 40点)に足していた(2026-12-06)
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=150)] * 2, 0.0)
+        me.chain_expected = NS(steps=1, score=40)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=190)] * 2, t)
+        # 出現が先。この時の追跡は、前の連鎖の点数と観測の段数を持ったまま(実機: 1連鎖 40点を「再現 2連鎖 10,900点」と比べた)
+        me.chain_steps, me.chain_score = 2, 10_900
+        w._now = t
+        w._on_self_spawn(me)
+        t = self._feed([None] * 2, t)
+        me.chain_steps, me.chain_score = 1, 40
+        w._now = t
+        w._on_self_chain_end(me)  # 少し後に連鎖の終わり
+        t = self._feed([None] * 5 + [ScoreReading(total=198)] * 2, t)  # 少し後に下キーの点
+        me.chain_expected = NS(steps=6, score=8_740)
+        w._now = t
+        w._on_self_chain_start()  # 置いた組ぷよで新しい連鎖
+        self.assertEqual(w._self_fire, (6, 8_740, True), "前の連鎖の続きにしている")
+        t = self._feed([ScoreReading(total=8_938)] * 2, t)
+        me.chain_steps, me.chain_score = 6, 8_740
+        w._now = t
+        w._on_self_chain_end(me)
+        w._on_self_spawn(me)
+        finals = [text for text in self.logs if "連鎖の点数(ゲームの点数表示)" in text]
+        self.assertEqual(len(finals), 2, finals)
+        self.assertIn("0段 40点 / 再現 1連鎖 40点 差 +0点", finals[0])
+        self.assertIn("0段 8,740点 / 再現 6連鎖 8,740点 差 +0点", finals[1])
+
+    def test_all_clear_score_is_added_to_the_replay(self) -> None:
+        # 全消しを取った連鎖は、ゲームが全消しの点を合計に足す。再現には入っていないので、比べる時に足す
+        from types import SimpleNamespace as NS
+        from uedock.games.puyo.worker import ALL_CLEAR_SCORE
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=11)] * 2, 0.0)
+        me.chain_expected = NS(steps=1, score=40)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=11 + 40 + ALL_CLEAR_SCORE)] * 2, t)
+        me.chain_steps, me.chain_score = 1, 40
+        w._now = t
+        w._note_all_clear_score("self")  # 追跡の all_clear
+        self.assertTrue(w._scores["self"].chain.all_clear)
+        w._on_self_chain_end(me)
+        w._on_self_spawn(me)
+        finals = [text for text in self.logs if "連鎖の点数(ゲームの点数表示)" in text]
+        self.assertEqual(len(finals), 1, finals)
+        self.assertIn(f"再現 1連鎖 40点 + 全消し {ALL_CLEAR_SCORE:,}点 差 +0点", finals[0])
+
     def test_enemy_score_is_not_read_by_default(self) -> None:
         # 両方を支援している時(既定)は、相手の点数欄を読まない(相手側の支援が読んだ値をパネルに出す)
         w = self.worker

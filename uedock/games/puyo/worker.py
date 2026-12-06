@@ -84,6 +84,11 @@ SCORE_DIGITS_NAME = "puyo_score_digits.npz"
 SCORE_READ_EVERY = 2
 # 連鎖が終わってから、この秒数まで(か次の組ぷよが出るまで)合計の増加を連鎖の点数に数える
 CHAIN_SCORE_SETTLE_SEC = 1.0
+# 全消しを取った時にゲームが合計に足す点(実測 2026-12-06: 1連鎖 40点で全消し → 2,152点、2連鎖 1,540点で全消し → 3,652点)。
+# 再現の点数には入っていないので、比べる時だけ足す
+ALL_CLEAR_SCORE = 2_112
+# 次の組ぷよが出たら、この秒数後に連鎖の点数を確定する(合計は出現より前に増え、次の組ぷよの下キーの点は出現の 0.3〜0.6 秒後に入る)
+CHAIN_SCORE_SPAWN_GRACE_SEC = 0.15
 # 連鎖が終わった後、ゲームの点数表示で確かめた連鎖の点数をパネルに出しておく秒数(その後は思考の解析に戻る)
 FIRE_RESULT_HOLD_SEC = 2.0
 # CPU 使用率と観測の FPS の表示を更新する間隔(秒)
@@ -734,6 +739,8 @@ class AssistWorker(QtCore.QThread):
                         self._on_self_chain_step(tr)
                         if "点滅から" in ev.detail:
                             self._save_flash_evidence(t)
+                    if ev.kind == "all_clear":
+                        self._note_all_clear_score(who)
                     if who == "self" and ev.kind == "chain_end":
                         self._on_self_chain_end(tr)
                     if ev.kind == "all_clear_unconfirmed":
@@ -742,8 +749,8 @@ class AssistWorker(QtCore.QThread):
                         self._save_chain_evidence(t, who, frame_bgr)
                     if not self.solo and who == "enemy":
                         self._record_attack(t, tr, ev.kind)
-                    if who == "enemy" and ev.kind == "spawn" and self._scores["enemy"].settled(t, 0.0):
-                        self._close_chain_score("enemy", "次の組ぷよが出た")
+                    if who == "enemy" and ev.kind == "spawn":
+                        self._score_spawned("enemy", tr)
                     if not self.solo and who == "enemy" and ev.kind == "spawn" and "initial" in ev.detail:
                         # 相手(CPU)の初手 = 対戦が始まった。自分の初手を動くのを待たずに確定できるようにする
                         me_tr = self.trackers["self"]
@@ -944,9 +951,23 @@ class AssistWorker(QtCore.QThread):
         return me.settling or cells_to_text(me.settled) == board
 
     def _on_self_spawn(self, me: PlayerTracker) -> None:
-        if self._scores["self"].settled(self._now or 0.0, 0.0):
-            self._close_chain_score("self", "次の組ぷよが出た")
+        self._score_spawned("self", me)
         self._on_self_spawn_display(me)
+
+    def _note_all_clear_score(self, who: str) -> None:
+        """who が全消しを取った: 数えている連鎖に印を付ける(点数を比べる時に全消しの点を足す)。"""
+        chain = self._scores[who].chain
+        if chain is not None:
+            chain.all_clear = True
+
+    def _score_spawned(self, who: str, tr: PlayerTracker) -> None:
+        """who の次の組ぷよが出た: 数えていた連鎖の点数を、終わりを見ていればすぐ、まだなら少し後(CHAIN_SCORE_SPAWN_GRACE_SEC)に確定する。"""
+        now = self._now or 0.0
+        scores = self._scores[who]
+        if scores.settled(now, 0.0):
+            self._close_chain_score(who, "次の組ぷよが出た")
+            return
+        scores.spawned(now, CHAIN_SCORE_SPAWN_GRACE_SEC)
 
     def _on_self_spawn_display(self, me: PlayerTracker) -> None:
         """手番が切り替わった: 前の手番のドット(置いたツモの色)を出したままにしない。2手先の提案があればそれを新しい組ぷよの提案として
@@ -982,7 +1003,8 @@ class AssistWorker(QtCore.QThread):
         _on_self_spawn が色の一致を見て差し替える。"""
         me = self.trackers["self"]
         pending = self._scores["self"].chain
-        resumed = pending is not None and pending.ended_at is not None  # 終わりを見た連鎖の続き(次の組ぷよがまだ出ていない)
+        # 終わりを見た連鎖の続き(次の組ぷよがまだ出ていない)。出た後なら新しい連鎖(ChainScoreCounter.open も続きにしない)
+        resumed = pending is not None and pending.ended_at is not None and pending.close_at is None
         self._open_chain_score("自分の発火を検出")
         exp = me.chain_expected
         if resumed and self._self_fire is not None and self._self_fire[0] > 0:
@@ -1024,7 +1046,8 @@ class AssistWorker(QtCore.QThread):
         sides = self._score_sides()
         for who in sides:
             if self._scores[who].settled(t, CHAIN_SCORE_SETTLE_SEC):
-                self._close_chain_score(who, "連鎖の終わりから時間がたった")
+                spawned = self._scores[who].chain is not None and self._scores[who].chain.close_at is not None
+                self._close_chain_score(who, "次の組ぷよが出た" if spawned else "連鎖の終わりから時間がたった")
         if self._score_tick % SCORE_READ_EVERY:
             return
         for who in sides:
@@ -1091,6 +1114,9 @@ class AssistWorker(QtCore.QThread):
         # 再現は連鎖の終わりを最初に見た時の値(確定する時には追跡が次の連鎖に移っていることがある)
         steps, score = cs.replay if cs.replay is not None else (tr.chain_steps, tr.chain_score)
         replay = f"{steps}連鎖 {score:,}点" if score > 0 else f"{steps}連鎖(点数は再現できず)"
+        if cs.all_clear and score > 0:
+            score += ALL_CLEAR_SCORE
+            replay += f" + 全消し {ALL_CLEAR_SCORE:,}点"
         label = "連鎖の点数" if who == "self" else "相手の連鎖の点数"
         self._log(f"           {label}(ゲームの点数表示): {cs.steps}段 {actual:,}点 / 再現 {replay}"
                   + (f" 差 {score - actual:+,}点" if score > 0 else "") + f"(確定: {why})")

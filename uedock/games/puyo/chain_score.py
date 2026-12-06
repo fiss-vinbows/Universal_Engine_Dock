@@ -29,6 +29,9 @@ class ChainCount:
     live: bool = False  # 再現が無い連鎖で、点数表示で数えた「ここまで」の点数を出している
     # 連鎖の終わりを最初に見た時の再現 (連鎖数, 点数)。追跡が連鎖を途中で区切って続きを別の連鎖として数えても、最初の値を残す
     replay: tuple[int, int] | None = None
+    # 次の組ぷよが出た後に確定する時刻。出現は連鎖が終わった証拠なので、この後に始まる連鎖は続きにしない
+    close_at: float | None = None
+    all_clear: bool = False  # この連鎖で全消しを取った(ゲームは全消しの点を合計に足す。再現の点数には入っていない)
 
     @property
     def actual(self) -> int:
@@ -56,8 +59,8 @@ class ChainScoreCounter:
         """連鎖を数え始める(始まる前の合計が分かっている時だけ)。前に数えていた連鎖があれば、それを返す(呼び出し側が確定する)。
 
         連鎖の終わりを見た後、まだ確定していない(次の組ぷよが出ていない・時間もたっていない)連鎖があれば、新しくは数えず
-        その続きとして数える。新しい連鎖は組ぷよを置かないと始まらない。"""
-        if self.chain is not None and self.chain.ended_at is not None:
+        その続きとして数える。新しい連鎖は組ぷよを置かないと始まらない。次の組ぷよが出た後(spawned)なら続きにしない。"""
+        if self.chain is not None and self.chain.ended_at is not None and self.chain.close_at is None:
             self.chain.ended_at = None
             return None
         if self.total is None or self.counting:
@@ -67,15 +70,35 @@ class ChainScoreCounter:
         return prev
 
     def end(self, t: float, replay: tuple[int, int] | None = None) -> None:
-        """連鎖の終わりを見た。この後も少しの間は合計の増加を数える(settled で確定する)。replay は追跡の再現 (連鎖数, 点数)。"""
-        if self.chain is not None and self.chain.ended_at is None:
+        """連鎖の終わりを見た。この後も少しの間は合計の増加を数える(settled で確定する)。replay は追跡の再現 (連鎖数, 点数)。
+        次の組ぷよの出現で先に終わりにしていても(spawned)、再現はここで受け取る。"""
+        if self.chain is None:
+            return
+        if self.chain.ended_at is None:
             self.chain.ended_at = t
-            if self.chain.replay is None and replay is not None:
-                self.chain.replay = replay
+        if self.chain.replay is None and replay is not None:
+            self.chain.replay = replay
+
+    def spawned(self, t: float, grace_sec: float) -> None:
+        """次の組ぷよが出た: 数えていた連鎖は終わっている。grace_sec 後に確定する(settled が真になる)。
+        連鎖の終わりと次の組ぷよの出現は同じ観測で見えることがあり、出現を先に受けると終わりの時刻が無く確定できなかった。
+        その間に次の組ぷよの下キーの点や次の連鎖を、前の連鎖に足していた(2026-12-06)。
+        合計は出現より前に増え、下キーの点は出現の 0.3〜0.6 秒後に入る(実測)ので、grace_sec はその間に取る。
+        再現 (連鎖数, 点数) はここでは受け取らない: 連鎖の終わりの前の追跡は、前の連鎖の点数を持ったままのことがある
+        (2026-12-06: 1連鎖 40点を「再現 2連鎖 10,900点」と比べた)。連鎖の終わり(end)で受け取る。"""
+        if self.chain is None:
+            return
+        self.end(t)
+        if self.chain.close_at is None:
+            self.chain.close_at = t + grace_sec
 
     def settled(self, t: float, settle_sec: float) -> bool:
-        """連鎖の終わりから settle_sec たったか。"""
-        return self.chain is not None and self.chain.ended_at is not None and t - self.chain.ended_at >= settle_sec
+        """連鎖の終わりから settle_sec たったか(次の組ぷよが出ていれば、確定する時刻を過ぎて、追跡の再現を受け取ったか)。"""
+        if self.chain is None or self.chain.ended_at is None:
+            return False
+        if self.chain.close_at is not None and t >= self.chain.close_at and self.chain.replay is not None:
+            return True
+        return t - self.chain.ended_at >= settle_sec
 
     def take(self) -> ChainCount | None:
         """数えていた連鎖を取り出す(以後は数えない)。"""

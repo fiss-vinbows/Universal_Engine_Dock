@@ -59,11 +59,29 @@ class BannerMatch:
     scale: float = 1.0  # テンプレートの倍率(BANNER_SCALES)
 
 
+class BannerBackground:
+    """文字の下が空の時の見た目(盤面の HSV)をマスごとに覚える。盤面ごとに1個(検出器が持つ)。
+
+    文字は毎回同じ位置・同じ見た目で描かれ、空のマスは画素まで同じに見える(2026-12-06 の実測: 違いは 0)。
+    覚えた見た目と比べれば、文字で読めないマスにブロックやぷよがあるかが分かる。覚え方・比べ方は board_reader が決める。"""
+
+    def __init__(self) -> None:
+        self.anchor: tuple[int, int] | None = None  # 覚えた時の文字の位置 (x, y)。大きく動いたら覚え直す
+        self.ref: np.ndarray | None = None  # 盤面全体の HSV(int16)
+        self.known: np.ndarray | None = None  # マスごとに覚えたか (ROWS, COLS)
+        self.prev: np.ndarray | None = None  # 前のフレームの HSV(止まっているかを見る)
+        self.still: np.ndarray | None = None  # マスごとに、見た目が変わらず続いたフレーム数
+
+    def reset(self) -> None:
+        self.__init__()
+
+
 class AllClearBannerDetector:
     """テンプレート一致で文字を探し、見つけた後は隠れても位置を覚えて追い続ける(盤面ごとに1個持つ)。"""
 
     def __init__(self, template_path: Path = TEMPLATE_PATH) -> None:
         self.active: BannerMatch | None = None  # 追跡中の文字の位置
+        self.background = BannerBackground()  # 文字の下が空の時の見た目(試合をまたいで使う)
         self._lost = 0
         tpl = cv2.imread(str(template_path))
         if tpl is None:
@@ -163,6 +181,16 @@ class AllClearBannerDetector:
         hit = cv2.dilate(hit, np.ones((3, 3), np.uint8))
         mask[match.y : match.y + th, match.x : match.x + tw] = hit.astype(bool)
         return mask
+
+    def ink_area(self, shape: tuple[int, ...], match: BannerMatch) -> np.ndarray:
+        """テンプレートの文字のインクがある画素の bool マスク(盤面全体の大きさ)。画面の色は見ない。
+        文字の背景(インクの無い所)を調べるのに使う。"""
+        tpl, ink = self._scaled.get(match.scale, (self.template, self.ink))
+        th, tw = tpl.shape[:2]
+        area = np.zeros(shape[:2], dtype=bool)
+        region = area[match.y : match.y + th, match.x : match.x + tw]
+        region[...] = ink[: region.shape[0], : region.shape[1]]
+        return area
 
     def full_mask(self, warped_bgr: np.ndarray, match: BannerMatch) -> np.ndarray:
         """盤面の読み取りから除く画素: テンプレートと色まで合う文字の画素(pixel_mask)に、それとつながっている白・橙の画素を足す。

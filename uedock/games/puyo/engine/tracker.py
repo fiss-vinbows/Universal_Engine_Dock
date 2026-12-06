@@ -294,17 +294,35 @@ def floating_puyos(cells: list[list[str]], settled: list[list[str]]) -> list[tup
     ]
 
 
-def new_pair_seen(cells: list[list[str]], settled: list[list[str]], base: list[list[str]], pair: tuple[str, str]) -> bool:
+def effect_over_spawn_area(cells: list[list[str]]) -> bool:
+    """上から SAME_PAIR_SPAWN_ROWS 段以内に、色の読めないマスがあるか(=相手の攻撃の光などの演出が重なっている)。
+    本物の組ぷよの出現では上の方に読めないマスは出ない。光が重なった画面では、光がネクストの色に読めることがある。"""
+    return any(c == UNKNOWN for row in cells[:SAME_PAIR_SPAWN_ROWS] for c in row)
+
+
+def new_pair_seen(
+    cells: list[list[str]],
+    settled: list[list[str]],
+    base: list[list[str]],
+    pair: tuple[str, str],
+    eyeless: frozenset[tuple[int, int]] = frozenset(),
+) -> bool:
     """同じ組ぷよが続いてネクスト枠が変わらない時に、新しい組ぷよ(pair)が出たことの証拠が見えるか。
 
-    - 上から SAME_PAIR_SPAWN_ROWS 段以内に、pair の色が浮いて見える
-    - 出現位置(12段目の3列目)に、base(置いた後の盤面)には無い pair の色か、出現の演出の色(SPAWN_FLASH_COLOR)が見える
+    - 上から SAME_PAIR_SPAWN_ROWS 段以内に、pair の色が目つきで浮いて見える
+    - 出現位置(12段目の3列目)に、base(置いた後の盤面)には無い pair の色が目つきで見えるか、出現の演出の色(SPAWN_FLASH_COLOR)が見える
       (3列目が11段なら組ぷよは出現位置で積みに乗り、浮いて見えない)
-    出現の演出の色は出現位置の1マスだけで数える(上の方を通る攻撃の演出などを、組ぷよと読まないため)。"""
+    出現の演出の色は出現位置の1マスだけで数える(上の方を通る攻撃の演出などを、組ぷよと読まないため)。
+    演出が重なった画面(effect_over_spawn_area)は証拠にしない。目の無い色(eyeless)は演出かもしれないので、組ぷよの色としては数えない。"""
+    if effect_over_spawn_area(cells):
+        return False
     r, c = SPAWN_CELLS[1]
-    if base[r][c] == EMPTY and (cells[r][c] in pair or cells[r][c] == SPAWN_FLASH_COLOR):
+    if base[r][c] == EMPTY and (cells[r][c] == SPAWN_FLASH_COLOR or (cells[r][c] in pair and (r, c) not in eyeless)):
         return True
-    return any(row < SAME_PAIR_SPAWN_ROWS and color in pair for row, _, color in floating_puyos(cells, settled))
+    return any(
+        row < SAME_PAIR_SPAWN_ROWS and color in pair and (row, col) not in eyeless
+        for row, col, color in floating_puyos(cells, settled)
+    )
 
 
 def has_poppable_group(cells: list[list[str]]) -> bool:
@@ -917,6 +935,14 @@ class PlayerTracker:
         if self.current_pair is None or self.next1 is None:
             self._placed_candidate = None
             return
+        if self._garbage_still_falling(snap, settled):
+            # ゲームはおじゃまを降らせ終わってから次の組ぷよを出すので、降っている間は盤面から出現を判定しない。
+            # 降ってくる半透明の灰色のブロックが出現位置の「×」に重なると赤ぷよに見え、出現の証拠として数えて、
+            # 組ぷよが出る約1秒前に手番を進めた(2026-12-06。送ったキーが効かず、組ぷよは約6秒かけて自然落下した)
+            self._placed_candidate = None
+            self._same_pair_wait = None
+            self._same_pair_prev_placed = None
+            return
         added = [settled[r][c] for r in range(ROWS) for c in range(COLS) if settled[r][c] in GAME_COLORS and self.settled[r][c] == EMPTY]
         removed = any(self.settled[r][c] != EMPTY and settled[r][c] == EMPTY for r in range(1, ROWS) for c in range(COLS))
         placed_now = len(added) == 2 and sorted(added) == sorted(self.current_pair) and not removed
@@ -947,8 +973,12 @@ class PlayerTracker:
                 st = (settled, snap.t, 0)
             if st is None:
                 return
-            # 出現位置(3列目の12段目)に、置いた組ぷよが入った盤面には無いネクストの色が見えるのも証拠にする。出現の演出で出現位置が赤に見えるのも証拠にする
-            if new_pair_seen(snap.cells, settled, st[0], self.next1):
+            # 出現位置(3列目の12段目)に、置いた組ぷよが入った盤面には無いネクストの色が見えるのも証拠にする。出現の演出で出現位置が赤に見えるのも証拠にする。
+            # 上の方に演出(相手の攻撃の光)が重なった画面が来たら、それまでの証拠を数え直す。光が時々ネクストの色に読めたのを
+            # 足し合わせ、組ぷよが出る約0.2秒前に手番を進めた(2026-12-06)。演出の無い雑音のフレームでは数え直さない
+            if effect_over_spawn_area(snap.cells):
+                st = (st[0], st[1], 0)
+            elif new_pair_seen(snap.cells, settled, st[0], self.next1, snap.eyeless_cells):
                 st = (st[0], st[1], st[2] + 1)
             self._same_pair_wait = st
             if snap.t - st[1] < SAME_PAIR_FALLBACK_SECONDS or st[2] < SAME_PAIR_EVIDENCE_FRAMES:
@@ -966,6 +996,16 @@ class PlayerTracker:
                 return
         self._advance_by_board(snap, events, next_known, "盤面から設置を検出")
 
+    def _garbage_still_falling(self, snap: Snapshot, settled: list[list[str]]) -> bool:
+        """自分への予告が減って(おじゃまが降り始めて)から INCOMING_GARBAGE_SECONDS 以内で、まだ降り終わっていないか。
+        降り終わった = 盤面のおじゃまが確定盤面より増え、浮いているおじゃまが無い(見えているおじゃまがすべて積みに乗っている)。"""
+        if self._incoming_garbage <= 0 or snap.t - self._incoming_garbage_t > INCOMING_GARBAGE_SECONDS:
+            return False
+        before = sum(1 for r in range(1, ROWS) for c in range(COLS) if self.settled[r][c] == GARBAGE)
+        landed = sum(1 for r in range(1, ROWS) for c in range(COLS) if settled[r][c] == GARBAGE)
+        seen = sum(1 for r in range(1, ROWS) for c in range(COLS) if snap.cells[r][c] == GARBAGE)
+        return not (landed > before and seen == landed)
+
     def _detect_same_pair_spawn_after_chain(self, snap: Snapshot, settled: list[list[str]], events: list[TrackerEvent]) -> None:
         """連鎖の後の出現待ちで、ネクストとネクネクが同じ組ぷよ(出現してもネクスト枠の表示が変わらない)なら、新しい組ぷよが
         見えたことで出現とみなす。
@@ -980,7 +1020,8 @@ class PlayerTracker:
         ):
             self._after_chain_evidence = 0
             return
-        seen = new_pair_seen(snap.cells, settled, self.settled, self.next1)
+        # ここは元から続けて見えた時だけ数える(演出が重なった画面は new_pair_seen が証拠にしない)
+        seen = new_pair_seen(snap.cells, settled, self.settled, self.next1, snap.eyeless_cells)
         self._after_chain_evidence = self._after_chain_evidence + 1 if seen else 0
         if self._after_chain_evidence < SAME_PAIR_EVIDENCE_FRAMES:
             return
