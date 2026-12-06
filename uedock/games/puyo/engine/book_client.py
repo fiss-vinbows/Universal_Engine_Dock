@@ -54,6 +54,13 @@ class BookClient:
         move = self.inner.battle(me, enemy, **kwargs)
         return self.book_move(me.field, me.pairs, history, move)
 
+    def battle_mixed(self, me: PlayerState, enemy_game: str, **kwargs) -> BattleMove:  # noqa: ANN003
+        history = me.history
+        if history is not None and not self._haipuyo_enabled():
+            me = replace(me, history=None, placed=None)
+        move = self.inner.battle_mixed(me, enemy_game, **kwargs)
+        return self.book_move(me.field, me.pairs, history, move)
+
     def solo(self, field: PuyoField, pairs: list[str], history: list[str] | None = None) -> BattleMove:
         move = self.inner.solo(field, pairs)
         return self.book_move(field, pairs, history, move)

@@ -11,6 +11,9 @@ from .engine.ama_client import YAMANEKO_BRIDGE_EXE
 # 同梱する自作AI YamaNEKO(ama のブリッジと同じ標準入出力 JSON で話す)
 YAMANEKO = EngineSpec("YamaNEKO", YAMANEKO_BRIDGE_EXE)
 
+# 異種戦で、相手の種類を思考エンジンへ伝えられる相手(battle の enemy を {"game": "tetris"} にする。docs/ENGINE_SPEC.md)
+MIXED_OPPONENTS = ("tetris",)
+
 
 # 画面・画像処理のモジュールは重いので、使う時に読み込む
 def _start_assist(request: AssistRequest):  # noqa: ANN202
@@ -52,4 +55,5 @@ MODE = GameMode(
     side_panel=_side_panel,
     calibrate=_calibrate,
     simulators=(SimulatorEntry("ぷよのシミュレーター", _open_simulator),),
+    mixed_opponents=MIXED_OPPONENTS,
 )

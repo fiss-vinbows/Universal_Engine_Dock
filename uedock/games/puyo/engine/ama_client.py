@@ -9,6 +9,7 @@ JSONをやり取りするブリッジ」を追加してあり、このモジュ�
   build   : {"field", "queue"} -> {"x", "r", "score", "axis", "child", "candidates", "ms"}
   analyze : {"mode": "analyze", "field", "queue"} -> 発火したら何連鎖・何点か(凝視・点数表示用)
   battle  : {"mode": "battle", "self": Player, "enemy": Player} -> 相手を凝視した対戦思考の手
+            異種戦(相手がテトリス)では enemy を {"game": "tetris"} だけにする(battle_mixed)
   エラー時は {"error": "..."}。起動直後にブリッジから {"ready": true} が1行送られてくる。
 
 ama の座標は x=左から0、y=最下段が0。PuyoField の (row, col) へは
@@ -269,7 +270,8 @@ def parse_battle(response: dict) -> BattleMove:
         child_cell=xy_to_row_col(cx, cy),
         label=str(response["label"]),
         self_analysis=parse_analysis(response["self"]),
-        enemy_analysis=parse_analysis(response["enemy"]),
+        # 相手がぷよでない異種戦(battle_mixed)では、相手の凝視の結果は返らない
+        enemy_analysis=parse_analysis(response["enemy"]) if "enemy" in response else None,
         think_ms=int(response.get("ms", 0)),
         field_after=list(response["field_after"]) if "field_after" in response else None,
         chain_after=(int(response["chain_after"]["count"]), int(response["chain_after"]["score"])) if "chain_after" in response else (0, 0),
@@ -617,6 +619,21 @@ class AmaClient:
             req["fire_score"] = int(fire_score)
         if enemy_unknown:
             req["enemy_unknown"] = True
+        self._send(req)
+        move = parse_battle(self._recv())
+        move.request = json.dumps(req, ensure_ascii=False)
+        return move
+
+    def battle_mixed(self, me: PlayerState, enemy_game: str, target_point: int | None = None) -> BattleMove:
+        """異種戦(相手がぷよ以外。ぷよ対テトリスなど)の対戦思考で最善手を得る。
+
+        要求は battle と同じで、enemy は相手のゲームの種類だけ({"game": "tetris"})。相手の盤面・ツモは読まないので送らない。
+        me.attack は相手から届いた予告のおじゃまの数(画面の予告の表示から読む)で、エンジンはこれを確定した予告として扱う。
+        応答は battle と同じ形で、相手の凝視の結果(enemy)は無い(enemy_analysis は None)。
+        """
+        req = {"mode": "battle", "self": me.to_json(), "enemy": {"game": enemy_game}}
+        if target_point is not None:
+            req["target_point"] = int(target_point)
         self._send(req)
         move = parse_battle(self._recv())
         move.request = json.dumps(req, ensure_ascii=False)

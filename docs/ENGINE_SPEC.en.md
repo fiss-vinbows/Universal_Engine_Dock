@@ -89,6 +89,21 @@ Set `python.exe` as the executable and the script as an argument.
 
 In Python, add `-u` or use `print(..., flush=True)`. `pythonw.exe` and `.bat` may not work.
 
+### Whether an engine supports mixed battles
+
+A match where the opponent plays a different game, such as Puyo vs Tetris in Puyo Puyo Tetris 2, is called a "mixed battle".
+When you choose different games for 1P and 2P in the main window, a note about the mixed battle appears in the side's box.
+
+- Select an engine in the list and check "Supports mixed battles" to treat it as supporting mixed battles.
+  "[mixed battles]" appears at the end of its line in the list
+- The default is "not supported". The bundled YamaNEKO and KasugAI do not support them either
+- An engine that does not support them assists without looking at the opponent's board when the opponent plays a different game (the same idea as solo play)
+- When the opponent plays Tetris, a supporting Puyo engine is asked with `battle` and receives the opponent's game and the garbage coming to it
+  ("Mixed battle (opponent plays Tetris)" in "4. Puyo specification"). The opponent's board is not read. Haipuyo reading and peeking at the opponent's pieces are not used
+- What is passed to a Tetris engine about a Puyo opponent is not decided yet. For now, supporting engines also assist without looking at the opponent's board
+- When the opponent's side is "No assist", the game chosen under "Game on this side" for that side is used as the opponent's game.
+  If it is left as "Unknown", the opponent's game is unknown, so the match is not treated as a mixed battle (the opponent is treated as playing the same game)
+
 ### Settings file
 
 Registrations are kept in `config/engines.json`. You may edit it directly while the dock is closed.
@@ -96,10 +111,10 @@ Registrations are kept in `config/engines.json`. You may edit it directly while 
 ```json
 {
   "engines": [
-    {"game": "puyo", "name": "YamaNEKO", "exe": "engines/yamaneko/engine/bin/yamaneko-bridge.exe", "args": [], "weights": ""},
-    {"game": "puyo", "name": "My Puyo AI", "exe": "C:/bots/mypuyo.exe", "args": [], "weights": ""},
-    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/run16.toml"},
-    {"game": "tetris", "name": "My Bot", "exe": "C:/bots/mybot.exe", "args": ["--threads", "4"], "weights": ""}
+    {"game": "puyo", "name": "YamaNEKO", "exe": "engines/yamaneko/engine/bin/yamaneko-bridge.exe", "args": [], "weights": "", "mixed": false},
+    {"game": "puyo", "name": "My Puyo AI", "exe": "C:/bots/mypuyo.exe", "args": [], "weights": "", "mixed": false},
+    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/run16.toml", "mixed": false},
+    {"game": "tetris", "name": "My Bot", "exe": "C:/bots/mybot.exe", "args": ["--threads", "4"], "weights": "", "mixed": false}
   ],
   "bundled": ["puyo/YamaNEKO", "tetris/KasugAI"]
 }
@@ -107,6 +122,7 @@ Registrations are kept in `config/engines.json`. You may edit it directly while 
 
 - Relative paths are seen from the dock's folder (the folder of `UniversalEngineDock.exe`)
 - `bundled` marks the bundled engines already added to the registration. If you delete it, the bundled engines are added again at the next start
+- `mixed` is whether the engine supports mixed battles (`true` / `false`). If missing, it is read as `false`
 
 ## 3. Tetris protocol (TBP)
 
@@ -357,11 +373,27 @@ Answer:
 | `x`, `r`, `axis`, `child` | yes | Same as build |
 | `eval` | yes | Evaluation (integer) |
 | `label` | yes | Meaning of the move: `build` / `main` fire the main chain / `harass` / `accept` take the attack / `all_clear` / `prepare` prepare to fire |
-| `self`, `enemy` | yes | The analyze answer for each board |
+| `self`, `enemy` | yes | The analyze answer for each board (in a mixed battle, `enemy` may be left out) |
 | `ms`, `form`, `field_after` | | Same as build |
 | `chain_after` | | The chain this move starts `{"count":5,"score":4840}` |
 | `plan_steps` | | For an attack that includes preparing moves, the number of turns until it fires |
 | `incoming`, `incoming_chain` | | Estimated garbage that will fall on you, and the steps of that chain |
+
+### Mixed battle (opponent plays Tetris)
+
+In Puyo vs Tetris in Puyo Puyo Tetris 2, only when the engine is set to "Supports mixed battles", `battle` is sent with `enemy`
+holding only the opponent's game when the opponent plays Tetris. Engines that do not support it are asked with `build`, as before.
+
+```json
+{"mode":"battle","target_point":70,
+ "self":{"field":["…13 rows…"],"queue":["RG","BY"],"attack":8,"attack_frame":0,"dropping":0,
+         "all_clear":false,"bonus":0,"chain_bonus":false},
+ "enemy":{"game":"tetris"}}
+```
+
+- `self` is the same as with a Puyo opponent. `self.attack` is the garbage coming from Tetris (read from the garbage display on screen)
+- `enemy` holds only `game`. The Tetris board and pieces are not sent
+- The answer has the same form as `battle`. `enemy` (the analyze answer for the opponent's board) may be left out
 
 ### Errors
 

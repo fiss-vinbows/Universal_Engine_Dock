@@ -45,6 +45,10 @@ class EngineSpec:
     exe: Path
     args: tuple[str, ...] = ()  # 起動引数
     weights: Path | None = None  # 評価の重みのファイル(渡し方はゲームモードが決める)
+    # 異種戦(対戦の相手が別のゲーム種別。ぷよ対テトリスなど)に対応しているか。登録の時に利用者が決める(既定は対応していない)。
+    # 対応していないエンジンは、相手が別種の時は相手を見ずに支援する(一人用と同じ考え方)。対応しているエンジンにだけ、
+    # 異種戦の相手の情報を渡す(渡す中身はゲームモードが決める。docs/ENGINE_SPEC.md の「異種戦」)
+    mixed: bool = False
 
     def exists(self) -> bool:
         return self.exe.exists()
@@ -70,8 +74,9 @@ class SideSetup:
 class AssistRequest:
     """支援モードを始める時にゲームモードへ渡すもの。sides はそのゲームモードを選んだサイドだけ。
 
-    opponents は、対戦で相手のサイドが選んでいるゲームモードの ID(支援なしは NO_GAME)。v0.1 では相手が別種なら
-    凝視しないので、ゲームモードは相手が自分と同じ ID の時だけ相手の盤面を読む。
+    opponents は、対戦で相手のサイドが遊んでいるゲームモードの ID。相手を支援しない時は、メイン画面の「このサイドのゲーム」で
+    決めたもの(決めていなければ NO_GAME)。相手が別種の時(異種戦)は、
+    そのサイドのエンジンが異種戦に対応している時だけ(EngineSpec.mixed)、相手の情報を渡してよい(mixed_battle)。
     """
 
     layout: str  # LAYOUT_VERSUS / LAYOUT_SOLO
@@ -86,6 +91,27 @@ class AssistRequest:
     primary: bool = True
     # 有効なプラグインの拡張(uedock/extension.py)。観測ループを作る時などに呼ぶ
     extensions: tuple = ()
+    # このリクエストを受け取るゲームモードの ID(異種戦の判定に使う。空なら異種戦とはみなさない)
+    game: str = ""
+
+    def setup(self, side: str) -> SideSetup | None:
+        """そのサイドの設定。このゲームモードが受け持たないサイドなら None。"""
+        return next((s for s in self.sides if s.side == side), None)
+
+    def mixed_opponent(self, side: str) -> str:
+        """そのサイドの相手が別のゲーム種別なら、その ID。同じ種別・支援なし・一人用は NO_GAME。
+
+        相手の種別が分からない時(支援なしで「このサイドのゲーム」を決めていない。NO_GAME)は、異種戦とはみなさない。
+        """
+        if self.layout == LAYOUT_SOLO or not self.game:
+            return NO_GAME
+        opponent = self.opponents.get(side, NO_GAME)
+        return NO_GAME if opponent in (NO_GAME, self.game) else opponent
+
+    def mixed_battle(self, side: str) -> bool:
+        """そのサイドが異種戦で、エンジンが異種戦に対応しているか(相手の情報をエンジンへ渡してよいか)。"""
+        setup = self.setup(side)
+        return bool(self.mixed_opponent(side)) and setup is not None and setup.engine is not None and setup.engine.mixed
 
 
 class AssistSession(Protocol):
@@ -128,6 +154,9 @@ class GameMode:
     # 検出したゲームのウィンドウで、このゲームモードを使えるか(例: ぷよぷよeスポーツにテトリスは無い)。
     # 使えない時は、その理由(画面に出す文)を返す。None・空文字は使える。窓口が None なら、どのウィンドウでも使える
     unsupported_reason: Callable[["GameWindow"], str | None] | None = None
+    # 異種戦で、相手の情報をエンジンへ渡せる相手のゲームモードの ID(例: ぷよは ("tetris",))。
+    # エンジンが異種戦に対応している時(EngineSpec.mixed)だけ渡す。ここに無い相手には、相手を見ずに支援する
+    mixed_opponents: tuple[str, ...] = ()
 
     def default_engine(self) -> str:
         return self.builtin_engines[0].name if self.builtin_engines else ""

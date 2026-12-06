@@ -1376,6 +1376,27 @@ class TrackerFlowTest(unittest.TestCase):
         self.assertIn("(expected)", f.events[-1].detail)
         self.assertEqual(f.tracker.settled, expected)
 
+    def test_expected_keeps_remembered_hidden_garbage(self) -> None:
+        # 13段目に推定したおじゃま(記憶)は、期待盤面の13段目が空でも次の取り込みで残す
+        f = Feeder()
+        rows = [".Y...#" if i % 2 == 0 else ".G...#" for i in range(12)]  # 6列目は12段目まで埋まっている
+        base = grid(rows)
+        f.feed(base, (R, Y), (G, G), seconds=SETTLE_SECONDS + 0.1)
+        f.feed(base, (G, G), (P, R), seconds=SETTLE_SECONDS + 0.1)
+        f.tracker._hidden[5] = GB  # 前の手番で推定した13段目のおじゃま
+        f.tracker._hidden[1] = GB  # 2列目は12段目が空なので、落ちたはず(残さない)
+        expected = grid(rows[:11] + [".Y...#"])  # エンジンの期待盤面(13段目は空)
+        expected[1][1] = E
+        observed = grid(rows[:11] + [".Y...#"])
+        observed[1][1] = E
+        f.tracker.set_expected(expected)
+        f.feed(observed, (P, R), (Y, Y), frames=NEXT_STABLE_FRAMES + 1)
+        self.assertIn("(expected)", f.events[-1].detail)
+        self.assertEqual(f.tracker.settled[0][5], GB)
+        self.assertEqual(f.tracker._hidden[5], GB)
+        self.assertEqual(f.tracker.settled[0][1], E)
+        self.assertEqual(f.tracker._hidden[1], E)
+
     def test_pending_garbage_requires_stability(self) -> None:
         f = Feeder()
         f.feed(grid([]), (R, Y), (G, G), pending=0, frames=NEXT_STABLE_FRAMES)
@@ -1408,6 +1429,161 @@ class WithInvisibleTest(unittest.TestCase):
         tr._hidden[0] = G
         out = tr.with_invisible(grid(["Y....."] * 12))
         self.assertEqual(out[0][0], G)
+
+
+def top_down(rows_text: list[str]) -> list[list[str]]:
+    """ログの要求と同じ、上(13段目)から並べた13行を cells に変換する。"""
+    return grid(list(reversed(rows_text)))
+
+
+class HiddenGarbageTest(unittest.TestCase):
+    """降ったおじゃまの一部が13段目に入って見えない時の推定(異種戦の実機ログの盤面)。"""
+
+    def _tracker(self, before: list[str], incoming: int) -> PlayerTracker:
+        tr = PlayerTracker()
+        tr.settled = top_down(before)
+        tr._incoming_garbage = incoming
+        tr._incoming_garbage_t = 10.0
+        return tr
+
+    def _snap(self, cells, t: float = 11.0) -> Snapshot:
+        return Snapshot(t, cells, (R, Y), (G, G), 0)
+
+    def test_two_full_columns_get_hidden_garbage(self) -> None:
+        # 予告 8 → 見えたのは 6。5・6列目は組ぷよ(緑緑)で12段目まで埋まり、配られる1個ずつが13段目に入った
+        before = ["......", "......", "...BY#", "...Y##", "..YBBY", "RR##B#", "Y###YY",
+                  "##BR#B", "BGBGGB", "GGRGYG", "####YG", "BBBRRR", "RRYYGG"]
+        after = ["......", "...#GG", "..#BY#", ".##Y##", "##YBBY", "RR##B#", "Y###YY",
+                 "##BR#B", "BGBGGB", "GGRGYG", "####YG", "BBBRRR", "RRYYGG"]
+        tr = self._tracker(before, 8)
+        out, cols = tr._infer_hidden_garbage(self._snap(top_down(after)), top_down(after))
+        self.assertEqual(cols, [4, 5])
+        self.assertEqual(out[0], [E, E, E, E, GB, GB])
+        self.assertEqual(tr._hidden, [E, E, E, E, GB, GB])
+        self.assertEqual(tr._incoming_garbage, 0)
+
+    def test_only_the_certain_column_when_the_remainder_is_ambiguous(self) -> None:
+        # 予告 7 → 見えたのは 5。6列目は配られる1個が見えないので13段目。端数の1個は4・5列目のどちらか
+        # (または14段目)で決められないので足さない
+        before = ["......", ".....R", "...RRY", "...G#Y", "BRRBR#", "BGGRBY", "RG##B#",
+                  "R#RRYG", "R##RBB", "YGGGBY", "#RR##B", "##RGGB", "GGGRRG"]
+        after = ["......", "...##R", ".##RRY", "#YGG#Y", "BRRBR#", "BGGRBY", "RG##B#",
+                 "R#RRYG", "R##RBB", "YGGGBY", "#RR##B", "##RGGB", "GGGRRG"]
+        tr = self._tracker(before, 7)
+        out, cols = tr._infer_hidden_garbage(self._snap(top_down(after)), top_down(after))
+        self.assertEqual(cols, [5])
+        self.assertEqual(out[0], [E, E, E, E, E, GB])
+
+    def test_nothing_when_all_garbage_is_visible(self) -> None:
+        before = ["......"] * 11 + ["RR....", "GG...."]
+        after = ["......"] * 10 + ["######", "RR....", "GG...."]
+        tr = self._tracker(before, 6)
+        out, cols = tr._infer_hidden_garbage(self._snap(top_down(after)), top_down(after))
+        self.assertEqual(cols, [])
+        self.assertEqual(out, top_down(after))
+        self.assertEqual(tr._incoming_garbage, 0)
+
+    def test_column_with_remembered_hidden_puyo_is_skipped(self) -> None:
+        # 6列目の13段目には色ぷよの記憶がある: その列のおじゃまは14段目に行って消えるので足さない
+        before = ["......", ".....R"] + ["RGBYRG"] * 11
+        after = ["......", "#####R"] + ["RGBYRG"] * 11
+        tr = self._tracker(before, 6)
+        seen = top_down(after)
+        seen[0][5] = Y  # _apply_hidden が重ねた13段目の色ぷよ
+        out, cols = tr._infer_hidden_garbage(self._snap(seen), seen)
+        self.assertEqual(cols, [])
+
+    def test_old_incoming_is_not_used(self) -> None:
+        before = ["......", ".....R"] + [".....R"] * 11
+        after = ["......", "#####R"] + [".....R"] * 11
+        tr = self._tracker(before, 6)
+        snap = self._snap(top_down(after), t=10.0 + 5.0)
+        out, cols = tr._infer_hidden_garbage(snap, top_down(after))
+        self.assertEqual(cols, [])
+        self.assertEqual(tr._incoming_garbage, 0)
+
+    # 5・6列目は11段目まで、1〜4列目は低い。8 個降って 1 個ずつ見え(6 個)、端数の 2 個は5・6列目の13段目に入った
+    CHAIN_BEFORE = ["......", "......", "....RB"] + ["....GY"] * 5 + ["RGBYRB"] * 5
+    CHAIN_AFTER = ["......", "....##", "....RB"] + ["....GY"] * 4 + ["####GY"] + ["RGBYRB"] * 5
+
+    def test_pending_cleared_just_before_chain_end_is_used(self) -> None:
+        # 連鎖の終わりの検出の直前に予告が 8 → 0。連鎖の後に降ってきたので、相殺ではなく降った分として使う
+        tr = PlayerTracker()
+        tr.settled = top_down(self.CHAIN_BEFORE)
+        tr._chain_pending_drop, tr._chain_pending_drop_t = 8, 10.0
+        after = top_down(self.CHAIN_AFTER)
+        out, cols = tr._infer_hidden_garbage(self._snap(after), after)
+        self.assertEqual(cols, [4, 5])
+        self.assertEqual(tr._chain_pending_drop, 0)
+
+    def test_chain_drop_smaller_than_visible_is_not_used(self) -> None:
+        # 連鎖中の減少(相殺)が見えた数より少なければ、別のおじゃまなので使わない
+        tr = PlayerTracker()
+        tr.settled = top_down(self.CHAIN_BEFORE)
+        tr._chain_pending_drop, tr._chain_pending_drop_t = 3, 10.0
+        after = top_down(self.CHAIN_AFTER)
+        out, cols = tr._infer_hidden_garbage(self._snap(after), after)
+        self.assertEqual(cols, [])
+
+    def test_old_chain_drop_is_not_used(self) -> None:
+        # 連鎖中に相殺で減ってから時間がたって降ってきたおじゃまには使わない
+        tr = PlayerTracker()
+        tr.settled = top_down(self.CHAIN_BEFORE)
+        tr._chain_pending_drop, tr._chain_pending_drop_t = 8, 10.0
+        after = top_down(self.CHAIN_AFTER)
+        out, cols = tr._infer_hidden_garbage(self._snap(after, t=10.0 + 5.0), after)
+        self.assertEqual(cols, [])
+        self.assertEqual(tr._chain_pending_drop, 0)
+
+    def test_chain_drop_is_not_used_while_pending_remains(self) -> None:
+        # 連鎖中に 12 → 4。予告がまだ 4 残っている間に降ってきたのは、候補とは別のおじゃまかもしれないので使わない
+        tr = PlayerTracker()
+        tr.settled = top_down(self.CHAIN_BEFORE)
+        tr._chain_pending_drop, tr._chain_pending_drop_t = 8, 10.0
+        tr.pending_garbage = 4
+        after = top_down(self.CHAIN_AFTER)
+        out, cols = tr._infer_hidden_garbage(self._snap(after), after)
+        self.assertEqual(cols, [])
+
+    def _pending(self, tr: PlayerTracker, t: float, value: int) -> None:
+        for k in range(10):
+            tr._update_pending(Snapshot(t + k * 0.03, grid([]), (R, Y), (G, G), value), [])
+
+    def test_pending_decrease_outside_chain_is_counted(self) -> None:
+        tr = PlayerTracker()
+        self._pending(tr, 1.0, 8)
+        self._pending(tr, 2.0, 0)
+        self.assertEqual(tr._incoming_garbage, 8)
+
+    def test_only_the_last_decrease_is_used(self) -> None:
+        # 連鎖の終わりの直後に記録された相殺(8 → 5)と、降った分(5 → 0)を足さない
+        tr = PlayerTracker()
+        self._pending(tr, 1.0, 8)
+        self._pending(tr, 2.0, 5)
+        self._pending(tr, 2.5, 0)
+        self.assertEqual(tr._incoming_garbage, 5)
+
+    def test_pending_increase_discards_incoming(self) -> None:
+        # 予告の読みが 4 → 0 → 5 と揺れた: 4+5 と貯めずに、増えた時点で捨てる(降った 5 は 5 → 0 で数える)
+        tr = PlayerTracker()
+        self._pending(tr, 1.0, 4)
+        self._pending(tr, 2.0, 0)
+        self.assertEqual(tr._incoming_garbage, 4)
+        self._pending(tr, 3.0, 5)
+        self.assertEqual(tr._incoming_garbage, 0)
+        self._pending(tr, 4.0, 0)
+        self.assertEqual(tr._incoming_garbage, 5)
+
+    def test_pending_decrease_during_own_chain_is_offset(self) -> None:
+        # 8 → 5 は自分の連鎖で相殺、5 → 0 が降った分
+        tr = PlayerTracker()
+        self._pending(tr, 1.0, 8)
+        tr.chain_active = True
+        self._pending(tr, 2.0, 5)
+        tr.chain_active = False
+        self._pending(tr, 3.0, 0)
+        self.assertEqual(tr._incoming_garbage, 5)
+        self.assertEqual(tr._chain_pending_drop, 3)  # 連鎖中の減少は候補として覚えるだけ
 
 
 class HiddenRowChainTest(unittest.TestCase):

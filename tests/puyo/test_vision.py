@@ -62,6 +62,26 @@ class ClassifyCellTest(unittest.TestCase):
         self.assertEqual(classify_cell_bgr(self._solid((230, 230, 230))), GARBAGE)
         self.assertEqual(classify_cell_bgr(self._solid((50, 60, 40))), EMPTY)
 
+    def test_gray_block_garbage_in_mixed_battle(self) -> None:
+        # 異種戦の灰色の四角いおじゃま(実測: 彩度 ≈35・明るさ ≈128)。白くないが、おじゃまと読む
+        self.assertEqual(classify_cell_bgr(self._solid((128, 120, 112))), GARBAGE)
+        self.assertEqual(classify_cell_bgr(self._solid((95, 95, 95))), GARBAGE)
+        # 盤面の暗い背景(実測: 彩度 ≈80・明るさ ≈75)は空のまま
+        self.assertEqual(classify_cell_bgr(self._solid((75, 60, 55))), EMPTY)
+
+    def test_brightened_gray_block_is_still_garbage(self) -> None:
+        # 攻撃の演出で明るくなったブロック: 楕円の内側の29%が明るさ 170 超(白の30%には届かない)・71%が灰色。
+        # 以前は灰色が75%を下回って空と読み、上の列が消えて偽の連鎖開始になった
+        cell = self._solid((150, 145, 140))
+        cell[:12, :] = (200, 200, 200)
+        self.assertEqual(classify_cell_bgr(cell), GARBAGE)
+
+    def test_partly_gray_cell_is_empty(self) -> None:
+        # ぷよが消える時の煙のように、灰色がマスの一部だけなら空のまま
+        cell = self._solid((75, 60, 55))
+        cell[:, :16] = (128, 128, 128)  # 左半分だけ灰色
+        self.assertEqual(classify_cell_bgr(cell), EMPTY)
+
     def test_cross_mark_without_eyes_is_empty(self) -> None:
         # 赤一色で白が無いセルは、×マーク位置なら空扱い
         hsv = cv2.cvtColor(self._solid((40, 40, 230)), cv2.COLOR_BGR2HSV)

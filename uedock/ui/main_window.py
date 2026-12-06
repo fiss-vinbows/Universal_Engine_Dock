@@ -15,7 +15,7 @@ from __future__ import annotations
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 from .. import i18n, virtual_controller
-from ..assist import build_requests
+from ..assist import build_requests, mixed_note
 from ..capture.game_window import (
     CLIENT_SIZE_PRESETS,
     GameWindow,
@@ -60,6 +60,9 @@ from .window_dialog import WindowPickDialog
 MISSING_SUFFIX = "(見つかりません)"
 # 検出したゲームのウィンドウでは使えないゲーム種別(例: ぷよぷよeスポーツのテトリス)に付ける印
 UNAVAILABLE_SUFFIX = "(このゲームでは使えません)"
+# 支援なしにした対戦のサイドで遊ぶゲームの欄(SideBox.played_combo)
+PLAYED_LABEL = "このサイドのゲーム:"
+PLAYED_UNKNOWN_LABEL = "分からない(相手と同じとみなす)"
 # 支援モードが自分で止まった(ゲームのウィンドウが動いた等)のを確かめる間隔
 SESSION_POLL_MS = 500
 
@@ -83,12 +86,31 @@ class SideBox(QtWidgets.QGroupBox):
         self.engine_combo.currentIndexChanged.connect(self._emit)
         self.engine_combo.currentIndexChanged.connect(self._tell_engine)
         form.addRow("思考エンジン:", self.engine_combo)
+        # 支援なしにした対戦のサイドで遊ぶゲーム。異種戦で相手を支援しない時に、支援する側が相手の種類を知るためのもの
+        self.played_combo = QtWidgets.QComboBox()
+        self.played_combo.setToolTip(
+            "支援しないこのサイドで遊ぶゲームです。ぷよ対テトリスのような異種戦で、相手のサイドの支援が\n"
+            "このサイドをぷよとして読まないように使います。「分からない」なら、相手と同じゲームとみなします"
+        )
+        self.played_combo.currentIndexChanged.connect(self._emit)
+        form.addRow(PLAYED_LABEL, self.played_combo)
+        self._form = form
         self._layout.addLayout(form)
+        # 異種戦(相手のサイドが別のゲーム種別)の時の説明(uedock/assist.py の mixed_note)。異種戦でなければ隠す
+        self.mixed_label = QtWidgets.QLabel()
+        self.mixed_label.setWordWrap(True)
+        self.mixed_label.hide()
+        self._layout.addWidget(self.mixed_label)
         self._layout.addStretch(1)
 
     def add_widget(self, widget: QtWidgets.QWidget) -> None:
         """枠の下(ゲームモードの設定項目の後)に項目を足す(プラグインの拡張が使う)。"""
         self._layout.insertWidget(self._layout.count() - 1, widget)
+
+    def set_mixed_note(self, text: str) -> None:
+        """異種戦の説明を出す(空なら隠す)。"""
+        self.mixed_label.setText(text)
+        self.mixed_label.setVisible(bool(text))
 
     def _emit(self) -> None:
         if not self._loading:
@@ -104,6 +126,12 @@ class SideBox(QtWidgets.QGroupBox):
 
     def engine(self) -> str:
         return self.engine_combo.currentData() or ""
+
+    def played(self) -> str:
+        """支援なしのサイドで遊ぶゲーム(分からない・支援するサイドは NO_GAME)。"""
+        if self.game() != NO_GAME or self.side not in LAYOUT_SIDES[LAYOUT_VERSUS]:
+            return NO_GAME
+        return self.played_combo.currentData() or NO_GAME
 
     def load(self, modes: dict[str, GameMode], selection: SideSelection, registry: Registry, plugins: PluginManager,
              window: GameWindow | None = None) -> None:
@@ -137,9 +165,22 @@ class SideBox(QtWidgets.QGroupBox):
                 index = self.engine_combo.findData(wanted)
                 self.engine_combo.setCurrentIndex(index if index >= 0 else max(0, self.engine_combo.findData(mode.default_engine())))
             self.engine_combo.setEnabled(mode is not None)
+            self._load_played(modes, selection, window)
             self._set_panel(mode)
         finally:
             self._loading = False
+
+    def _load_played(self, modes: dict[str, GameMode], selection: SideSelection, window: GameWindow | None) -> None:
+        """「このサイドのゲーム」を出す。対戦のサイドを支援なしにした時だけ見せる。"""
+        self.played_combo.clear()
+        self.played_combo.addItem(PLAYED_UNKNOWN_LABEL, NO_GAME)
+        for mode in modes.values():
+            self.played_combo.addItem(mode.name, mode.id)
+            if mode.unavailable_reason(window) is not None:  # 例: ぷよぷよeスポーツのテトリス
+                self.played_combo.model().item(self.played_combo.count() - 1).setEnabled(False)
+        self.played_combo.setCurrentIndex(max(0, self.played_combo.findData(selection.played.get(self.side, NO_GAME))))
+        shown = self.side in LAYOUT_SIDES[LAYOUT_VERSUS] and self.game() == NO_GAME
+        self._form.setRowVisible(self.played_combo, shown)
 
     def _set_panel(self, mode: GameMode | None) -> None:
         """ゲームモードの設定項目(定跡・開幕テンプレなど)を入れ替える。"""
@@ -270,7 +311,7 @@ class MainWindow(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout(self.obs_row)
         row.setContentsMargins(0, 0, 0, 0)
         self.obs_switch = ToggleSwitch("OBS に表示を出す(配信・録画用)")
-        self.obs_switch.setToolTip("ドット・情報パネル・エンジン名を、OBS の「ブラウザ」ソースに出します。\n"
+        self.obs_switch.setToolTip("ドット・情報パネルなどの表示を、OBS の「ブラウザ」ソースに出します。\n"
                                    "Universal Engine Dock の表示は自分の画面の読み取りに写らないようにしているので、OBS の画面の取り込みには写りません")
         self.obs_switch.setChecked(self.obs.enabled)
         self.obs_switch.toggled.connect(self._on_obs_toggled)
@@ -418,6 +459,12 @@ class MainWindow(QtWidgets.QWidget):
     def _refresh_sides(self) -> None:
         for box in self.side_boxes.values():
             box.load(self.modes, self.selection, self.registry, self.plugins, self.game_window)
+        self._refresh_mixed_notes()
+
+    def _refresh_mixed_notes(self) -> None:
+        """サイドの枠に、異種戦の説明を出し直す(どちらかのサイドのゲーム種別・エンジン・画面の配置が変わった時)。"""
+        for side, box in self.side_boxes.items():
+            box.set_mixed_note(mixed_note(self.selection, side, self.modes, self.registry, self.plugins))
 
     def _open_simulator(self, entry) -> None:  # noqa: ANN001
         window = entry.open(self)
@@ -439,13 +486,17 @@ class MainWindow(QtWidgets.QWidget):
         self.selection.set_game(side, box.game())
         if not game_changed and box.game() != NO_GAME and box.engine():
             self.selection.set_engine(side, box.game(), box.engine())
+        if not game_changed and box.game() == NO_GAME:
+            self.selection.set_played(side, box.played())
         self.selection.save()
         if game_changed:  # ゲーム種別に合うエンジンと設定項目に入れ替える
             box.load(self.modes, self.selection, self.registry, self.plugins, self.game_window)
+        self._refresh_mixed_notes()
 
     def _on_layout_changed(self, index: int) -> None:
         self.selection.layout = self._layouts[index]
         self.selection.save()
+        self._refresh_mixed_notes()
 
     # ---- ゲームのウィンドウ ----
 

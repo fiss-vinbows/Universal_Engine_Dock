@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 
 import cv2
+import numpy as np
 
-from uedock.games.puyo.vision.pending_icons import KINDS, IconReading, default_reader
+from uedock.games.puyo.vision.pending_icons import BAND_H, CELL_PX, CENTER_Y, KINDS, IconReading, default_reader
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -46,7 +47,43 @@ class PendingIconTest(unittest.TestCase):
 
     def test_values_follow_puyo_rules(self) -> None:
         self.assertEqual({k: v for k, (_, v) in KINDS.items()},
-                         {"small_self": 1, "small_enemy": 1, "large": 6, "rock": 30, "star": 180, "moon": 360, "crown": 720})
+                         {"small_self": 1, "small_enemy": 1, "large": 6, "rock": 30, "star": 180, "moon": 360, "crown": 720,
+                          "small_block": 1, "block_large": 6})
+
+
+def _block_band(icons: list[tuple[str, int]]) -> np.ndarray:
+    """異種戦の予告の帯を合成する(自分側の青い背景に、見本の四角いアイコンを中心 x に置く)。"""
+    band = np.zeros((BAND_H, 6 * CELL_PX, 3), np.uint8)
+    band[:] = (235, 190, 30)  # 青(BGR)
+    band[60:] = (40, 45, 35)  # 盤面の上端の暗い帯
+    for kind, cx in icons:
+        tpl = default_reader().templates[kind]
+        r = tpl.shape[0] // 2
+        x0, y0 = cx - r, CENTER_Y - r
+        sx = max(0, -x0)  # 帯の左端からはみ出す分は切る
+        band[y0 : y0 + 2 * r, x0 + sx : x0 + 2 * r] = tpl[:, sx:]
+    return band
+
+
+class BlockIconTest(unittest.TestCase):
+    """異種戦(相手がテトリス)の灰色の四角いアイコン"""
+
+    def test_small_and_large_blocks(self) -> None:
+        # 大(6) + 小(1)×4 = 10
+        r = default_reader().read(_block_band([("block_large", 17), ("small_block", 45), ("small_block", 76),
+                                               ("small_block", 107), ("small_block", 138)]))
+        self.assertEqual(r.kinds, ("block_large", "small", "small", "small", "small"))
+        self.assertEqual(r.value(), 10)
+
+    def test_block_on_left_edge(self) -> None:
+        # 位置合わせによっては左端のアイコンが帯の左端にかかる(2026-12-05 の実機)。それでも大と読む
+        r = default_reader().read(_block_band([("block_large", 12), ("small_block", 42)]))
+        self.assertEqual(r.kinds, ("block_large", "small"))
+        self.assertEqual(r.value(), 7)
+        self.assertTrue(r.column_has_icon(0))
+
+    def test_empty_blue_band(self) -> None:
+        self.assertEqual(default_reader().read(_block_band([])).kinds, ())
 
 
 if __name__ == "__main__":

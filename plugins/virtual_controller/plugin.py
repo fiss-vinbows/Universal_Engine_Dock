@@ -465,7 +465,7 @@ class ClickPad(QtWidgets.QWidget):
 # 上のバーに直接並べるボタン(ボタン名, 表示)。メニューの移動と決定に使う十字キーと A
 BAR_BUTTONS = [("LEFT", "←"), ("UP", "↑"), ("DOWN", "↓"), ("RIGHT", "→"), ("A", "A")]
 # バーのボタンの見た目(「支援モードを終了」と同じ黒地。白いタイトルバーに埋もれないように)
-BAR_STYLE = ("QPushButton { color: white; background: #111; border: 1px solid #555; padding: 2px 6px; }"
+BAR_STYLE = ("QPushButton { color: white; background: #111; border: 1px solid #555; padding: 2px 12px; font-weight: bold; }"
              "QPushButton:hover { background: #333; } QPushButton:pressed { background: #556; }")
 
 

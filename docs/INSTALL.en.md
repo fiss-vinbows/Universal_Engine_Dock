@@ -51,7 +51,9 @@ The main window, settings, simulators and the display on top of the game change 
    (choose a "Game window size" and press "Resize to this" to set that size)
 2. Press "Detect game window". If it is not found, choose it from the list (your choice is remembered)
 3. Choose the "Versus mode" or "Solo mode" tab
-4. For each side (1P and 2P, or solo), choose a game (Puyo / Tetris / No assist) and an engine
+4. For each side (1P and 2P, or solo), choose a game (Puyo / Tetris / No assist) and an engine.
+   In versus, when one side is "No assist", choose the game played on that side under "Game on this side"
+   (so that in a mixed battle such as Puyo vs Tetris, the assisted side does not read the opponent as its own game)
 5. Press "Start assist mode". Preparing the engine may take tens of seconds
 6. To stop, press "Stop assist mode" shown on top of the game
 

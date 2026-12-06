@@ -71,6 +71,48 @@ class BuildStatesTest(unittest.TestCase):
             self.worker._build_states(me, en, me.settled, [me.current_pair, me.next1, me.next2])
 
 
+class MixedBattleTest(unittest.TestCase):
+    """異種戦(相手がテトリス): 相手の盤面は読まず、battle で相手の種類と自分への予告を渡す。"""
+
+    class _Client:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        def battle_mixed(self, me, enemy_game, target_point=None):  # noqa: ANN001, ANN201
+            self.calls.append(("battle_mixed", me, enemy_game, target_point))
+            return "mixed"
+
+        def solo(self, field, pairs, history=None):  # noqa: ANN001, ANN201
+            self.calls.append(("solo",))
+            return "solo"
+
+    def setUp(self) -> None:
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_mixed_opponent_uses_battle_with_the_attack(self) -> None:
+        client = self._Client()
+        worker = AssistWorker(calibration=None, client=client, debug_log_path=None, solo=True,  # type: ignore[arg-type]
+                              mixed_opponent="tetris")
+        me = _tracker(("green", "purple"), ("yellow", "blue"), ("green", "yellow"))
+        me.pending_garbage = 8  # テトリスから届いた予告
+        my_state, en_state, _, _ = worker._build_states(me, _tracker(("red", "red"), ("red", "red"), ("red", "red")),
+                                                         me.settled, [me.current_pair, me.next1, me.next2])
+        self.assertIsNone(en_state, "テトリスの相手をぷよとして読んだ")
+        self.assertEqual(worker._battle(my_state, en_state), "mixed")
+        kind, sent, game, target = client.calls[0]
+        self.assertEqual((kind, game, sent.attack), ("battle_mixed", "tetris", 8))
+        self.assertEqual(target, 70)  # 最初の組ぷよが出る前のマージンタイム
+        self.assertIn("異種戦(相手=tetris", worker._mode_text())
+
+    def test_without_mixed_opponent_solo_stays_build(self) -> None:
+        client = self._Client()
+        worker = AssistWorker(calibration=None, client=client, debug_log_path=None, solo=True)  # type: ignore[arg-type]
+        me = _tracker(("green", "purple"), ("yellow", "blue"), ("green", "yellow"))
+        my_state, en_state, _, _ = worker._build_states(me, me, me.settled, [me.current_pair, me.next1, me.next2])
+        self.assertEqual(worker._battle(my_state, en_state), "solo")
+        self.assertEqual(worker._mode_text(), "一人用(相手を見ない)")
+
+
 class FormTextTest(unittest.TestCase):
     def setUp(self) -> None:
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

@@ -283,6 +283,10 @@ class ControlBadge(QtWidgets.QWidget):
         """終了ボタンの右に部品を足す(プラグインの拡張が使う)。"""
         self.extra_widgets.append(widget)
         self._layout.addWidget(widget)
+        # 表示中のバーに足した部品は、すぐには表示されない(Qt が後で表示する)。表示されていない部品は
+        # 幅の計算に入らず、バーが狭いまま部品が潰れて重なったので、先に表示してから幅を測る
+        widget.show()
+        self._layout.activate()
         self._resize()
 
     def set_status(self, text: str) -> None:
@@ -347,8 +351,12 @@ class AssistWorker(QtCore.QThread):
         haipuyo: bool = False,
         peek: bool = False,
         enemy_score: bool = False,
+        mixed_opponent: str = "",
     ) -> None:
         super().__init__()
+        # 異種戦の相手のゲームの種類(例 "tetris")。空でなければ、相手の盤面は読まず(solo と同じ観測)、思考は battle で
+        # 相手の種類だけを伝えて頼む(battle_mixed。自分への予告を受け・返しの判断に使ってもらう)
+        self.mixed_opponent = mixed_opponent
         self.calibration = calibration
         # 相手の盤面の点数欄も読む(片側だけを支援している時。両方を支援している時は、相手側の支援が読んだ値を
         # パネルの相手の行に出すので読まない。session.py)
@@ -646,7 +654,7 @@ class AssistWorker(QtCore.QThread):
         # ログの先頭に動作モードを残す
         self._log(
             f"===== 支援モード開始 {datetime.now().isoformat(timespec='seconds')} "
-            f"モード={'一人用(相手を見ない)' if self.solo else '対戦'} "
+            f"モード={self._mode_text()} "
             f"先読み={self.enable_precompute} "
             f"{self._header_extra().strip()}{' ' if self._header_extra() else ''}配ぷよ読み={self.haipuyo} 相手のツモを覗く={self.peek} エンジン={getattr(getattr(self, 'client', None), 'exe_path', '?')} 起動引数={getattr(getattr(self, 'client', None), 'args', '?')[1:]} 優先度を下げる={getattr(getattr(self, 'client', None), 'low_priority', '?')} ====="
         )
@@ -1256,7 +1264,10 @@ class AssistWorker(QtCore.QThread):
 
     def _battle(self, my_state: PlayerState, en_state: PlayerState | None) -> BattleMove:
         """対戦モードなら battle で思考する。一人用モード、または相手の状態が作れなかった
-        (en_state=None)ときは build(相手を考慮しない)で思考する。"""
+        (en_state=None)ときは build(相手を考慮しない)で思考する。異種戦(mixed_opponent)なら、相手の盤面は読まないが、
+        battle で相手の種類だけを伝える。"""
+        if self.mixed_opponent:
+            return self.client.battle_mixed(my_state, self.mixed_opponent, target_point=self._target_point())
         if self.solo:
             return self.client.solo(my_state.field, my_state.pairs, history=my_state.history)
         # 相手の認識に失敗した時は空の相手を仮に渡す(記録用に enemy_unknown を添える)
@@ -1269,6 +1280,12 @@ class AssistWorker(QtCore.QThread):
             enemy_unknown=enemy_unknown,
             target_point=self._target_point(),
         )
+
+    def _mode_text(self) -> str:
+        """ログの先頭行のモード。"""
+        if self.mixed_opponent:
+            return f"異種戦(相手={self.mixed_opponent}。相手の盤面は見ず、battle で相手の種類と自分への予告を渡す)"
+        return "一人用(相手を見ない)" if self.solo else "対戦"
 
     def _target_point(self) -> int:
         """今のおじゃま1個に必要な点(マージンタイム)。自分の最初の組ぷよが出る前は 70点。"""

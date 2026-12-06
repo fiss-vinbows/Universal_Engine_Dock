@@ -74,9 +74,10 @@ class FakeWorker(QtCore.QObject):
 
 
 def request(sides: list[SideSetup], layout: str = LAYOUT_VERSUS, opponents: dict | None = None,
-            window: GameWindow | None = None, plugins: PluginManager | None = None, debug_log: bool = False) -> AssistRequest:
+            window: GameWindow | None = None, plugins: PluginManager | None = None, debug_log: bool = False,
+            game: str = "") -> AssistRequest:
     return AssistRequest(layout=layout, sides=tuple(sides), game_window=window, plugins=plugins or PluginManager(),
-                         opponents=opponents or {}, debug_log=debug_log)
+                         opponents=opponents or {}, debug_log=debug_log, game=game)
 
 
 class Base(unittest.TestCase):
@@ -224,6 +225,11 @@ class WatchesEnemyTest(unittest.TestCase):
         self.assertFalse(session.watches_enemy(versus(""), "1p", off))
         # 相手のサイドがテトリスなら、設定に関わらず見ない(v0.1 では別種の相手を凝視しない)
         self.assertFalse(session.watches_enemy(versus("tetris"), "1p", on))
+        # 異種戦に対応したエンジンでも、テトリスの盤面はぷよとして読まない
+        from dataclasses import replace
+
+        mixed = request([SideSetup("1p", replace(YAMANEKO, mixed=True))], opponents={"1p": "tetris"})
+        self.assertFalse(session.watches_enemy(mixed, "1p", on))
         solo = request([SideSetup("solo", YAMANEKO)], layout=LAYOUT_SOLO)
         self.assertFalse(session.watches_enemy(solo, "solo", on))
 
@@ -307,6 +313,36 @@ class SessionTest(Base):
         worker = FakeWorker.made[0]
         self.assertTrue(worker.kw["solo"], "相手がテトリスなのに相手の盤面を読む")
         self.assertTrue(worker.kw["haipuyo"])
+        # 異種戦に対応していないエンジンには、相手の種類を伝えない(今までどおり build)
+        self.assertNotIn("mixed_opponent", worker.kw)
+
+    def test_tetris_opponent_is_passed_to_a_mixed_engine(self) -> None:
+        # 異種戦に対応したエンジンには、相手の盤面は読まずに、相手がテトリスであることを伝える(battle で送る)
+        from dataclasses import replace
+
+        self.put_calibration()
+        side_options.save("1p", SideOptions(haipuyo=True, peek=True))
+        mixed = replace(YAMANEKO, mixed=True)
+        req = request([SideSetup("1p", mixed)], opponents={"1p": "tetris"}, game=session.GAME_ID)
+        s = session.start_assist(req)
+        s.begin()
+        self.addCleanup(s.stop)
+        worker = FakeWorker.made[0]
+        self.assertTrue(worker.kw["solo"], "テトリスの盤面をぷよとして読む")
+        self.assertEqual(worker.kw["mixed_opponent"], "tetris")
+        # 相手の配ぷよ・ツモは無いので、配ぷよ読み・相手のツモを覗くは使わない(起動引数も付けない)
+        self.assertFalse(worker.kw["haipuyo"])
+        self.assertFalse(worker.kw["peek"])
+        self.assertIsNone(FakeClient.started[-1].kw["extra_args"])
+
+    def test_mixed_opponent(self) -> None:
+        from dataclasses import replace
+
+        mixed = replace(YAMANEKO, mixed=True)
+        for engine, opponent, want in ((mixed, "tetris", "tetris"), (YAMANEKO, "tetris", ""), (mixed, "puyo", ""),
+                                       (mixed, "", ""), (mixed, "swap", "")):
+            req = request([SideSetup("1p", engine)], opponents={"1p": opponent}, game=session.GAME_ID)
+            self.assertEqual(session.mixed_opponent(req, "1p"), want, (engine.mixed, opponent))
 
     def test_solo_uses_its_own_calibration_file_and_1p_slot(self) -> None:
         self.put_calibration()
@@ -343,7 +379,9 @@ class SessionTest(Base):
             # 1920×1080 のウィンドウなら、盤面は基準の位置をウィンドウの左上だけずらしたところ
             (x, y), *_ = FakeWorker.made[0].calibration.self_player.board_quad
             self.assertEqual((round(x), round(y)), (272 + 100, 159 + 50))
-            # プレイヤー名の帯に、使っているエンジンの名前を重ねる
+            # 標準の支援モードでは、プレイヤー名の帯にエンジン名を重ねない。拡張が呼んだ時だけ重ねる
+            self.assertEqual(s.nameplates, [], "標準の支援モードでエンジン名の札を出した")
+            s.show_nameplates()
             self.assertEqual([(p.side, p.text) for p in s.nameplates], [("1p", "YamaNEKO")])
             s._check_game_window()
             self.assertTrue(s.is_running())

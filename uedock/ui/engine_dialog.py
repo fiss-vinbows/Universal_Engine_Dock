@@ -4,12 +4,15 @@
 同梱の YamaNEKO・KasugAI も、初めて起動した時からここに並ぶ(uedock/engine_registry.py の Registry.add_bundled)。
 エンジンの新しい版が出た時は「変更…」で実行ファイルを差し替える。名前が変わらないので、サイドごとの選択はそのまま残る。
 「同梱に戻す」で、配布物に入っている同梱のエンジンに戻せる(消した時も戻る)。
+「異種戦に対応している」で、選んだエンジンが異種戦(ぷよ対テトリスなど、相手が別のゲーム種別の対戦)に対応しているかを決める
+(EngineSpec.mixed。既定は対応していない)。
 """
 
 from __future__ import annotations
 
 import os
 import shlex
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt6 import QtWidgets
@@ -23,6 +26,7 @@ WEIGHTS_HINTS = {
     "cold-clear": "Cold Clear 2 を初心者向けの打ち方にするなら、assets/cold_clear_beginner.json を選んでください。",
 }
 BUNDLED_MARK = " (同梱)"  # 一覧で、配布物に入っている同梱のエンジンを使っている登録に付ける
+MIXED_MARK = "  [異種戦対応]"  # 一覧で、異種戦に対応しているエンジンに付ける
 
 
 def weights_question(game: str, exe: str) -> str:
@@ -45,7 +49,7 @@ class EngineRegistryDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("思考エンジンの登録")
         self.modes = modes
-        self.engines = [EngineEntry(e.game, e.name, e.exe, list(e.args), e.weights) for e in registry.engines]
+        self.engines = [replace(e, args=list(e.args)) for e in registry.engines]
         # 「同梱に戻す」で登録へ入れた同梱のエンジン(bundled_key)。保存する時に登録の印へ足す
         self.restored: set[str] = set()
         self._reserved = reserved or {}
@@ -63,7 +67,15 @@ class EngineRegistryDialog(QtWidgets.QDialog):
         self.protocol_label.setWordWrap(True)
         layout.addWidget(self.protocol_label)
         self.list = QtWidgets.QListWidget()
+        self.list.currentRowChanged.connect(self._show_selected)
         layout.addWidget(self.list, 1)
+        self.mixed_check = QtWidgets.QCheckBox("異種戦に対応している")
+        self.mixed_check.setToolTip(
+            "選んだエンジンが、異種戦(ぷよ対テトリスなど、相手が別のゲーム種別の対戦)に対応しているかを決めます。\n"
+            "対応していないエンジンは、相手が別のゲーム種別の時、相手の盤面を見ずに支援します"
+        )
+        self.mixed_check.toggled.connect(self._on_mixed_toggled)
+        layout.addWidget(self.mixed_check)
         row = QtWidgets.QHBoxLayout()
         add = QtWidgets.QPushButton("追加…")
         add.clicked.connect(self._add)
@@ -112,11 +124,35 @@ class EngineRegistryDialog(QtWidgets.QDialog):
             "登録したエンジンは、メイン画面の「思考エンジン」の一覧に並びます。"
         )
         self.restore_button.setEnabled(mode is not None and bool(mode.builtin_engines))
+        row = self.list.currentRow()
+        self.list.blockSignals(True)
         self.list.clear()
         for e in self._shown():
             mark = BUNDLED_MARK if self.is_bundled(e) else ""
             extra = (f"  引数: {shlex.join(e.args)}" if e.args else "") + (f"  重み: {e.weights}" if e.weights else "")
-            self.list.addItem(f"{e.name}{mark}  —  {e.exe}{extra}")
+            self.list.addItem(f"{e.name}{mark}  —  {e.exe}{extra}{MIXED_MARK if e.mixed else ''}")
+        if 0 <= row < self.list.count():
+            self.list.setCurrentRow(row)
+        self.list.blockSignals(False)
+        self._show_selected()
+
+    def _show_selected(self) -> None:
+        """「異種戦に対応している」を、選んだエンジンの設定に合わせる(選んでいなければ押せなくする)。"""
+        entry = self._selected()
+        self.mixed_check.blockSignals(True)
+        self.mixed_check.setChecked(entry is not None and entry.mixed)
+        self.mixed_check.blockSignals(False)
+        self.mixed_check.setEnabled(entry is not None)
+
+    def set_mixed(self, entry: EngineEntry, mixed: bool) -> None:
+        """そのエンジンが異種戦に対応しているかを変える。"""
+        entry.mixed = mixed
+        self._refresh()
+
+    def _on_mixed_toggled(self, checked: bool) -> None:
+        entry = self._selected()
+        if entry is not None:
+            self.set_mixed(entry, checked)
 
     def _check_files(self, exe: str, weights: str) -> str | None:
         if not resolve_path(exe).exists():

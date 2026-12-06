@@ -102,6 +102,47 @@ class MainWindowTest(unittest.TestCase):
         self.assertIn("支援するサイドがありません", self.warnings[-1])
         self.assertFalse(window.assist_running())
 
+    def test_mixed_note_is_shown_in_the_side_boxes(self) -> None:
+        window, _ = self.make()
+        one, two = window.side_boxes["1p"], window.side_boxes["2p"]
+        self.assertTrue(one.mixed_label.isHidden(), "異種戦でないのに説明を出した")
+        two.game_combo.setCurrentIndex(two.game_combo.findData("tetris"))
+        self.assertFalse(one.mixed_label.isHidden())
+        self.assertIn("相手はテトリスです。YamaNEKO は異種戦に対応していない", one.mixed_label.text())
+        self.assertIn("相手はぷよです。KasugAI は異種戦に対応していない", two.mixed_label.text())
+        self.assertTrue(window.side_boxes["solo"].mixed_label.isHidden())
+        # 同じゲーム種別に戻すと消える
+        two.game_combo.setCurrentIndex(two.game_combo.findData("puyo"))
+        self.assertTrue(one.mixed_label.isHidden())
+        self.assertTrue(two.mixed_label.isHidden())
+
+    def test_played_game_is_chosen_only_for_a_versus_side_without_assist(self) -> None:
+        window, _ = self.make()
+        one, two, solo = window.side_boxes["1p"], window.side_boxes["2p"], window.side_boxes["solo"]
+        visible = lambda box: box._form.isRowVisible(box.played_combo)  # noqa: E731
+        self.assertFalse(visible(one), "支援するサイドに「このサイドのゲーム」を出した")
+        self.assertTrue(visible(two))
+        self.assertFalse(visible(solo))
+        self.assertEqual(two.played_combo.currentData(), NO_GAME)
+        self.assertEqual([two.played_combo.itemText(i) for i in range(two.played_combo.count())],
+                         [main_window.PLAYED_UNKNOWN_LABEL, "ぷよ", "テトリス"])
+        self.assertTrue(one.mixed_label.isHidden())
+        # 2P はテトリス(支援なし)と決めると、覚えて、1P に異種戦の説明が出る
+        two.played_combo.setCurrentIndex(two.played_combo.findData("tetris"))
+        self.assertEqual(SideSelection.load().played_game("2p"), "tetris")
+        self.assertIn("相手はテトリスです", one.mixed_label.text())
+        self.assertFalse(one.mixed_label.isHidden())
+        # 2P を支援するサイドにすると欄は隠れ、戻すと決めた種類が残っている
+        two.game_combo.setCurrentIndex(two.game_combo.findData("puyo"))
+        self.assertFalse(visible(two))
+        self.assertTrue(one.mixed_label.isHidden())
+        two.game_combo.setCurrentIndex(two.game_combo.findData(NO_GAME))
+        self.assertTrue(visible(two))
+        self.assertEqual(two.played_combo.currentData(), "tetris")
+        # 支援モードには、相手の種類として渡る
+        self.assertTrue(window.start_assist())
+        self.assertEqual(window.sessions[0].request.opponents, {"1p": "tetris"})
+
     def test_tetris_cannot_be_chosen_on_esports(self) -> None:
         from uedock.capture.game_window import GameWindow
 
@@ -352,6 +393,27 @@ class EngineDialogTest(unittest.TestCase):
         dialog.restore_bundled("puyo")
         self.assertEqual([e.name for e in dialog.engines if e.game == "puyo"], ["YamaNEKO", "ama"])
         self.assertEqual(dialog.restored, {"puyo/YamaNEKO"})
+
+    def test_mixed_check_follows_the_selected_engine(self) -> None:
+        dialog = EngineRegistryDialog(Registry(), fake_modes([]))
+        self.assertFalse(dialog.mixed_check.isEnabled(), "エンジンを選ばずに異種戦の対応を変えられる")
+        self.assertIsNone(dialog.add_engine("puyo", "ama", str(EXE)))
+        self.assertIsNone(dialog.add_engine("puyo", "other", str(EXE)))
+        self.assertFalse(dialog.engines[0].mixed, "既定で異種戦に対応しているとした")
+        dialog.list.setCurrentRow(0)
+        self.assertTrue(dialog.mixed_check.isEnabled())
+        dialog.mixed_check.setChecked(True)
+        self.assertEqual([e.mixed for e in dialog.engines], [True, False])
+        self.assertTrue(dialog.list.item(0).text().endswith("[異種戦対応]"))
+        self.assertNotIn("異種戦", dialog.list.item(1).text())
+        self.assertEqual(dialog.list.currentRow(), 0, "一覧を出し直した時に選んだエンジンが外れた")
+        # 別のエンジンを選ぶと、そのエンジンの設定を出す
+        dialog.list.setCurrentRow(1)
+        self.assertFalse(dialog.mixed_check.isChecked())
+        dialog.list.setCurrentRow(0)
+        self.assertTrue(dialog.mixed_check.isChecked())
+        dialog.mixed_check.setChecked(False)
+        self.assertFalse(dialog.engines[0].mixed)
 
     def test_add_per_game_with_reserved_names(self) -> None:
         modes = fake_modes([])

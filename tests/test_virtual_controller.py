@@ -451,6 +451,28 @@ class TestClickPad(unittest.TestCase):
         self.assertEqual(self.env.pads[0].pressed, set())
         self.assertIsNone(self.env.hub.owner("2p"))  # 離したら権利を返す
 
+    def test_bar_controls_fit_in_shown_bar(self) -> None:
+        """表示中の上のバーに足しても、ボタンが潰れて重ならない(バーの幅に足した部品の分も入る)。"""
+        from PyQt6 import QtCore, QtWidgets
+
+        from uedock.games.puyo.worker import ControlBadge
+
+        side = self.module.SharedSide()
+        presser = self.module.Presser(side)
+        badge = ControlBadge(lambda: None, QtCore.QRect(100, 100, 1200, 30))
+        self.addCleanup(badge.close)
+        badge.show()
+        self.app.processEvents()
+        controls = self.module.BarControls(side, presser, lambda anchor: None)
+        badge.add_widget(controls)
+        self.app.processEvents()
+        buttons = controls.findChildren(QtWidgets.QPushButton)
+        for b in buttons:
+            self.assertGreaterEqual(b.width(), b.minimumSizeHint().width(), b.text())
+        lefts = sorted(buttons, key=lambda b: b.x())
+        for a, b in zip(lefts, lefts[1:]):
+            self.assertLessEqual(a.geometry().right(), b.x(), (a.text(), b.text()))
+
     def test_side_switch(self) -> None:
         pad = self.module.ClickPad()
         pad.side_buttons["1p"].setChecked(True)

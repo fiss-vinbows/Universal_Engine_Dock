@@ -19,6 +19,10 @@
     8,140点(116個)で30個降った後に [岩 岩 大 大 大 大](=84、残り86 のうち表示は6個まで)、8,070点(115個)で
     [岩 岩 岩 大 大 大]。
   - 残る誤り: 光の演出の下で大を小と読む・小を1つ見落とす(数フレームで消える)、入ってくる途中で重なった2個を1個と読む。
+異種戦(相手がテトリス)の予告は、灰色の四角いアイコンになる(小さい四角・大きい四角)。見本は 2026-11-28 の
+異種戦の録画から、小は 約550個、大は 24個を位置合わせして中央値を取った。個数はぷよと同じ規則(小=1、大=6)と
+みなしている: 小は最大5個まで並び、6個目で大に替わる。降ったおじゃまの数とも、誤差の範囲で合った
+(大1+小2 の後に +7 など)。岩より大きい四角は録画に無く、見本が無い。
 彗星は実機の画像が無く見本が無い(見つからない列は従来どおり白い割合で1個と数える)。表示は6個までなので、
 それを超える分(例: 115個 = 岩3 大4 小1 のうち 岩3 大3 まで)は読めない。
 """
@@ -48,7 +52,18 @@ KINDS: dict[str, tuple[int, int]] = {
     "star": (15, 180),
     "moon": (15, 360),
     "crown": (15, 720),
+    # 異種戦(相手がテトリス)では、予告が灰色の四角いアイコンで出る(小さい四角=1、大きい四角=6)。
+    # 名前が small_ で始まるものは小のなかまとして扱う(読んだ結果は "small")
+    "small_block": (11, 1),
+    "block_large": (15, 6),
 }
+# 四角いアイコンは円ではないので、見本の中のアイコンの範囲(左, 上, 右, 下。右・下は含まない)だけを比べる。
+# 角は丸く背景が見えるので、四隅を CORNER 画素ずつ落とす
+BLOCK_RECTS: dict[str, tuple[int, int, int, int]] = {
+    "small_block": (1, 1, 21, 22),
+    "block_large": (4, 2, 28, 28),
+}
+BLOCK_CORNER = 3
 # 1段目(位置): 円の外を平均色で塗った見本の一致度。本物は大 p1 0.46 / 小 p1 0.40(光の下)、空の列は大 p99 0.38 /
 # 小 中央 0.40・p99 0.44。取りこぼさないよう低めに取り、2段目で落とす
 FAST_BIG_MIN = 0.38
@@ -65,11 +80,24 @@ REFINE = 2  # 2段目で1段目の最良位置の周りを探す幅(画素)
 CLASSIFY_SEARCH = 8  # 2段目で位置の周りを探す幅(画素)。1段目の位置は小さい見本が大きいアイコンの右側に一致して7〜9px ずれることがある(001_turn10)
 PEAK_RADIUS = 3  # 一致度の山を探す幅(画素)
 MIN_ICON_DISTANCE = 22  # これより近い候補は同じアイコン(並んだアイコンの間隔は 32px)
+# 左端のアイコンは位置合わせによって帯の左端にかかる(2026-12-05 の実機では、大きい四角の左端が帯の 0〜1px)。
+# 見本を帯の外に置けず一致しなくなるので、帯の左右をこの画素ぶん端の色で広げてから読む
+EDGE_PAD = 8
 
 
 def icon_mask(kind: str) -> np.ndarray:
     r = KINDS[kind][0]
     yy, xx = np.mgrid[0 : 2 * r, 0 : 2 * r]
+    if kind in BLOCK_RECTS:
+        x0, y0, x1, y1 = BLOCK_RECTS[kind]
+        m = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
+        # 四隅の三角(丸い角の外)を落とす
+        k = BLOCK_CORNER
+        m &= ~(((xx - x0) + (yy - y0)) < k)
+        m &= ~(((x1 - 1 - xx) + (yy - y0)) < k)
+        m &= ~(((xx - x0) + (y1 - 1 - yy)) < k)
+        m &= ~(((x1 - 1 - xx) + (y1 - 1 - yy)) < k)
+        return m.astype(np.uint8) * 255
     d2 = (yy - r + 0.5) ** 2 + (xx - r + 0.5) ** 2
     m = d2 <= (r - 0.5) ** 2
     if kind.startswith("small"):
@@ -142,6 +170,8 @@ class PendingIconReader:
              候補にして、高い順に近すぎない(MIN_ICON_DISTANCE)ものを残す。予告が無ければここで終わる。
           2. 種類: 残った位置だけマスク付きの一致(正確だが遅い)で種類を決める。速い方式は光の演出の下で一致度が
              大きく下がり(大 0.75→0.45)、小さい見本の方が高くなって種類を取り違えた(001_turn10)。"""
+        # 左右を広げる(中心 x は最後に元の帯の座標に戻す)
+        band_bgr = cv2.copyMakeBorder(band_bgr, 0, 0, EDGE_PAD, EDGE_PAD, cv2.BORDER_REPLICATE)
         cands: list[tuple[float, int]] = []  # (速い一致度, 中心x)
         profiles: dict[str, tuple[np.ndarray, np.ndarray, int, int]] = {}  # 種類 → (x ごとの速い一致度, その y, 半径, 帯の y0)
         for kind, tpl in self.filled.items():
@@ -184,9 +214,16 @@ class PendingIconReader:
                     continue
                 x = lo + int(np.argmax(prof[lo:hi]))
                 near[k] = (float(prof[x]), x, y0 + int(rows[x]))
-            big_kind = max((k for k in near if not k.startswith("small")), key=lambda k: near[k][0], default=None)
-            small_kind = max((k for k in near if k.startswith("small")), key=lambda k: near[k][0], default=None)
-            spots = {k: near[k][1:] for k in (big_kind, small_kind) if k is not None}
+            # 丸い(ぷよの)見本と四角い(異種戦の)見本は形が違い、速い一致度の順位があてにならない。
+            # 四角が一番高い位置では、丸いなかまからも1つずつ選んで比べる(四角だけで比べて本物の丸い小を落とすことがあった)。
+            # 丸いなかまが一番高い位置では四角は比べない(全部比べると予告の多い帯で 1盤面 10ms かかった)
+            top = max(near, key=lambda k: near[k][0], default=None)
+            chosen: list[str | None] = []
+            for block in ((False, True) if top in BLOCK_RECTS else (False,)):
+                fam = [k for k in near if (k in BLOCK_RECTS) == block]
+                chosen.append(max((k for k in fam if not k.startswith("small")), key=lambda k: near[k][0], default=None))
+                chosen.append(max((k for k in fam if k.startswith("small")), key=lambda k: near[k][0], default=None))
+            spots = {k: near[k][1:] for k in chosen if k is not None}
             kind, score, center = self._classify_at(band_bgr, cx, list(spots), spots)
             if kind is not None:
                 found.append((score, center, kind))
@@ -197,7 +234,7 @@ class PendingIconReader:
             if all(abs(item[1] - t[1]) >= MIN_ICON_DISTANCE for t in taken):
                 taken.append(item)
         taken.sort(key=lambda t: t[1])
-        return IconReading(tuple(t[2] for t in taken), tuple(t[1] for t in taken), tuple(t[0] for t in taken))
+        return IconReading(tuple(t[2] for t in taken), tuple(t[1] - EDGE_PAD for t in taken), tuple(t[0] for t in taken))
 
     def _classify_at(
         self, band_bgr: np.ndarray, cx: int, kinds: list[str] | None = None, spots: dict[str, tuple[int, int]] | None = None,

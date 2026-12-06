@@ -124,21 +124,30 @@ class Base(unittest.TestCase):
 
 
 class NameplateTest(Base):
-    """プレイヤー名の帯に、使っているエンジンの名前を重ねる。"""
+    """プレイヤー名の帯に、使っているエンジンの名前を重ねる(拡張が show_nameplates を呼んだ時だけ)。"""
 
-    def test_versus_shows_engine_names(self) -> None:
+    def test_standard_assist_has_no_nameplate(self) -> None:
         s = self.begin(request([SideSetup("1p", KASUGAI), SideSetup("2p", CC2)]))
+        self.assertEqual(s.nameplates, [], "標準の支援モードでエンジン名の札を出した")
+
+    def test_versus_shows_engine_names_when_asked(self) -> None:
+        s = self.begin(request([SideSetup("1p", KASUGAI), SideSetup("2p", CC2)]))
+        s.show_nameplates()
         self.assertEqual([(p.side, p.text) for p in s.nameplates], [("1p", "KasugAI"), ("2p", CC2.name)])
+        s.show_nameplates()
+        self.assertEqual(len(s.nameplates), 2, "2回呼ぶと札が重なる")
         s.stop()
         self.assertEqual(s.nameplates, [])
 
     def test_solo_has_no_nameplate(self) -> None:
         s = self.begin(request([SideSetup("solo", KASUGAI)], layout=LAYOUT_SOLO))
+        s.show_nameplates()
         self.assertEqual(s.nameplates, [])
 
     def test_not_shown_when_it_cannot_be_hidden_from_capture(self) -> None:
         with mock.patch.object(session, "_exclude_window_from_screen_capture", return_value=False):
             s = self.begin(request([SideSetup("1p", KASUGAI)]))
+            s.show_nameplates()
         self.assertEqual(s.nameplates, [])
 
 

@@ -11,6 +11,8 @@
 
 サイド(1P・2P・一人用)ごとに、ゲーム種別と、ゲーム種別ごとの思考エンジンを覚える(config/sides.json)。
 ゲーム種別を切り替えて戻した時に、前に選んだエンジンが残る。
+支援なしにした対戦のサイドでは、そのサイドで遊ぶゲーム(played)も覚える。異種戦(ぷよ対テトリスなど)で相手を支援しない時に、
+支援する側が相手の種類を知るためのもの(決めていなければ NO_GAME。相手の種類は分からないとして扱う)。
 """
 
 from __future__ import annotations
@@ -79,16 +81,17 @@ class EngineEntry:
     exe: str  # 相対パスは本体のフォルダから見る(resolve_path)
     args: list[str] = field(default_factory=list)
     weights: str = ""
+    mixed: bool = False  # 異種戦に対応している(EngineSpec.mixed)。「エンジンの登録」で利用者が決める
 
     @classmethod
     def from_spec(cls, game: str, spec: EngineSpec) -> "EngineEntry":
         """同梱のエンジンを登録の形にする。"""
         return cls(game, spec.name, portable_path(spec.exe), list(spec.args),
-                   portable_path(spec.weights) if spec.weights else "")
+                   portable_path(spec.weights) if spec.weights else "", spec.mixed)
 
     def spec(self) -> EngineSpec:
         return EngineSpec(self.name, resolve_path(self.exe), tuple(self.args),
-                          resolve_path(self.weights) if self.weights else None)
+                          resolve_path(self.weights) if self.weights else None, self.mixed)
 
 
 @dataclass
@@ -108,7 +111,7 @@ class Registry:
             return cls()
         engines = [
             EngineEntry(str(e["game"]), str(e["name"]), str(e["exe"]), [str(a) for a in e.get("args", [])],
-                        str(e.get("weights", "")))
+                        str(e.get("weights", "")), e.get("mixed") is True)
             for e in items
             if isinstance(e, dict) and e.get("game") and e.get("name") and e.get("exe")
         ]
@@ -184,6 +187,8 @@ class SideSelection:
     layout: str = LAYOUT_VERSUS
     games: dict[str, str] = field(default_factory=dict)  # {サイド: ゲームモードの ID(NO_GAME は支援なし)}
     engines: dict[str, dict[str, str]] = field(default_factory=dict)  # {サイド: {ゲームモードの ID: エンジンの名前}}
+    # {サイド: 支援なしのサイドで遊ぶゲームモードの ID}。分からない(決めていない)サイドは入れない
+    played: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "SideSelection":
@@ -206,12 +211,15 @@ class SideSelection:
             engines = item.get("engines")
             if isinstance(engines, dict):
                 out.engines[side] = {str(k): str(v) for k, v in engines.items()}
+            if isinstance(item.get("played"), str) and item["played"]:
+                out.played[side] = item["played"]
         return out
 
     def save(self, path: Path | None = None) -> None:
         path = Path(sides_path() if path is None else path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        sides = {side: {"game": self.game(side), "engines": self.engines.get(side, {})} for side in SIDES}
+        sides = {side: {"game": self.game(side), "engines": self.engines.get(side, {}), "played": self.played.get(side, NO_GAME)}
+                 for side in SIDES}
         data = {"layout": self.layout, "sides": sides}
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -220,6 +228,19 @@ class SideSelection:
 
     def set_game(self, side: str, game: str) -> None:
         self.games[side] = game
+
+    def played_game(self, side: str) -> str:
+        """そのサイドで遊んでいるゲームモードの ID。支援するサイドは選んだゲーム種別、支援なしのサイドは
+        「このサイドのゲーム」で決めたもの(決めていなければ NO_GAME)。"""
+        game = self.game(side)
+        return game if game != NO_GAME else self.played.get(side, NO_GAME)
+
+    def set_played(self, side: str, game: str) -> None:
+        """支援なしのサイドで遊ぶゲームを決める(NO_GAME は分からない)。"""
+        if game == NO_GAME:
+            self.played.pop(side, None)
+        else:
+            self.played[side] = game
 
     def engine_name(self, side: str, mode: GameMode) -> str:
         """そのサイドで、そのゲームモードに選んでいるエンジンの名前(選んでいなければ同梱の既定)。"""

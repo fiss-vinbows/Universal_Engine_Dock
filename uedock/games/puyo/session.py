@@ -23,7 +23,7 @@ from ...plugin_api import FEATURE_DEBUG_LOG
 from ...ui.engine_nameplate import close_nameplates, show_engine_nameplates
 from ...ui.screen_map import screen_of_rect, to_logical_rect
 from ...process_cpu import CpuBreakdownStats, ProcessCpuMeter, ProcessGroup, window_pid
-from . import side_options
+from . import MIXED_OPPONENTS, side_options
 from .capture.calibrate import CONFIG_PATH, SOLO_CONFIG_PATH, CalibrationResult, load_calibration
 from .capture.window_detect import client_rect, detect_calibration, title_bar_rect
 from .engine.ama_client import HAIPUYO_BRIDGE_ARGS, PEEK_BRIDGE_ARGS, AmaClient
@@ -51,13 +51,24 @@ def worker_side(side: str) -> str:
 
 
 def watches_enemy(request: AssistRequest, side: str, options: SideOptions) -> bool:
-    """そのサイドで相手の盤面も読むか。一人用は読まない。対戦では、相手のサイドがぷよ以外のゲームを選んでいれば読まず
-    (v0.1 では別種の相手を凝視しない)、相手が支援なし・ぷよなら設定の「相手の盤面を見る」に従う。"""
+    """そのサイドで相手の盤面も読むか。一人用は読まない。対戦では、相手のサイドがぷよ以外のゲームを選んでいれば
+    (異種戦)、エンジンが異種戦に対応していても読まない(テトリスの盤面をぷよとしては読めない。異種戦の相手の情報は、
+    AssistRequest.mixed_battle で確かめてから別に渡す)。相手がぷよ・種類の分からない支援なしなら、設定の「相手の盤面を見る」に従う。
+    相手を支援しない時も、メイン画面の「このサイドのゲーム」でテトリスにしてあれば読まない。"""
     if request.layout == LAYOUT_SOLO:
         return False
     if request.opponents.get(side, NO_GAME) not in (NO_GAME, GAME_ID):
         return False
     return options.gaze
+
+
+def mixed_opponent(request: AssistRequest, side: str) -> str:
+    """そのサイドが異種戦で、相手の種類を思考エンジンへ伝えるなら、その相手のゲームモードの ID(例 "tetris")。伝えないなら空。
+
+    エンジンが異種戦に対応していて(EngineSpec.mixed)、相手がぷよの伝えられる相手(MIXED_OPPONENTS)の時だけ伝える。
+    伝える時は、配ぷよ読み・相手のツモを覗くは使わない(相手の配ぷよ・ツモが無い)。"""
+    opponent = request.mixed_opponent(side)
+    return opponent if request.mixed_battle(side) and opponent in MIXED_OPPONENTS else ""
 
 
 # CPU 使用率の内訳: 測る間隔と、ログに出す間隔
@@ -85,10 +96,11 @@ def load_book(name: str) -> OpeningBook:
     return book
 
 
-def make_client(setup: SideSetup, options: SideOptions, threads: int | None):  # noqa: ANN201
+def make_client(setup: SideSetup, options: SideOptions, threads: int | None, mixed: bool = False):  # noqa: ANN201
     """そのサイドの思考エンジンを起動する。配ぷよ読みなど YamaNEKO だけの起動引数は、AmaClient が実行ファイル名で見分けて
-    YamaNEKO の時だけ渡す。登録したエンジンの起動引数(EngineSpec.args)はそのまま渡す。"""
-    extra = (HAIPUYO_BRIDGE_ARGS if options.haipuyo else []) + (PEEK_BRIDGE_ARGS if options.peek else [])
+    YamaNEKO の時だけ渡す。登録したエンジンの起動引数(EngineSpec.args)はそのまま渡す。
+    異種戦で相手の種類を伝える時(mixed)は、配ぷよ読み・相手のツモを覗くの引数を付けない(相手の配ぷよ・ツモが無い)。"""
+    extra = [] if mixed else (HAIPUYO_BRIDGE_ARGS if options.haipuyo else []) + (PEEK_BRIDGE_ARGS if options.peek else [])
     client = AmaClient(
         exe_path=Path(setup.engine.exe),
         search_threads=options.search_threads(threads),
@@ -141,7 +153,8 @@ class PuyoAssistSession(QtCore.QObject):
         threads = max(1, (os.cpu_count() or 2) // 2) if len(request.sides) > 1 else None
         try:
             for setup in request.sides:
-                self.clients[setup.side] = make_client(setup, self.options[setup.side], threads)
+                self.clients[setup.side] = make_client(setup, self.options[setup.side], threads,
+                                                       mixed=bool(mixed_opponent(request, setup.side)))
         except (FileNotFoundError, RuntimeError, TimeoutError, OSError, ValueError) as exc:
             self._close_clients()
             raise RuntimeError(f"ぷよの思考エンジンの起動に失敗しました:\n{exc}") from exc
@@ -207,18 +220,23 @@ class PuyoAssistSession(QtCore.QObject):
                 suffix = "" if wside == "1p" else f"_{wside}"
                 debug_log_path = log_dir / f"debug_log_{stamp}{suffix}.txt"
 
+            # 異種戦で相手の種類をエンジンへ伝えるなら、その相手(空なら伝えない)
+            mixed = mixed_opponent(self.request, side)
             worker_args = dict(
                 calibration=calibration,
                 client=self.clients[side],
                 debug_log_path=debug_log_path,
-                # 相手を読まない時は一人用と同じ動き(相手を見ず、連鎖構築だけを提案する)
+                # 相手を読まない時は一人用と同じ動き(相手を見ず、連鎖構築だけを提案する)。異種戦で相手の種類を伝える時も
+                # 相手の盤面は読まないが、思考は battle で頼む(mixed_opponent)
                 solo=not watches_enemy(self.request, side, options),
                 side=wside,
-                haipuyo=options.haipuyo and self.clients[side].engine == "yamaneko",
-                peek=options.peek and self.clients[side].engine == "yamaneko",
+                haipuyo=options.haipuyo and self.clients[side].engine == "yamaneko" and not mixed,
+                peek=options.peek and self.clients[side].engine == "yamaneko" and not mixed,
                 # 相手の盤面の点数欄も読む。両方を支援してパネルをそろえる時は、相手側の支援が読んだ値を出すので読まない
                 enemy_score=not (len(linked) == 2 and len(self.request.sides) == 2),
             )
+            if mixed:
+                worker_args["mixed_opponent"] = mixed
             # プラグインの拡張が観測ループを作ることがある(uedock/extension.py の create_worker)。作らなければ標準のもの
             worker = None
             for ext in self.request.extensions:
@@ -238,7 +256,6 @@ class PuyoAssistSession(QtCore.QObject):
         if len(linked) == 2 and len(self.overlays) == 2:
             self.panel_link = PanelLink({side: self.overlays[side].update_draw_data for side in linked})
         self._running = True
-        self._show_nameplates()
         if not excluded:
             QtWidgets.QMessageBox.warning(
                 None, "警告",
@@ -264,8 +281,13 @@ class PuyoAssistSession(QtCore.QObject):
         self.badge.add_widget(widget)
         return True
 
-    def _show_nameplates(self) -> None:
-        """プレイヤー名の帯に、使っているエンジンの名前を重ねる。"""
+    def show_nameplates(self) -> None:
+        """プレイヤー名の帯に、使っているエンジンの名前を重ねる。
+
+        標準の支援モードでは出さない(人が打つ盤面に、エンジンの名前は要らない)。拡張(uedock/extension.py)が
+        session_ready で呼ぶと出る。札は支援モードを終える時に閉じる。"""
+        close_nameplates(self.nameplates)
+        self.nameplates = []
         if self.solo or self.game_window is None:
             return
         w = self.game_window

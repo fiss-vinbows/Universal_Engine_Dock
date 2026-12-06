@@ -90,6 +90,21 @@ YamaNEKO だけの設定(配ぷよ読み・CPU の使用など)と KasugAI だ�
 
 Python では `-u` を付けるか、`print(..., flush=True)` を使ってください。`pythonw.exe`・`.bat` は使えないことがあります。
 
+### 異種戦に対応しているかを決める
+
+ぷよぷよテトリス2のぷよ対テトリスのように、相手が別のゲーム種別の対戦を「異種戦」と呼びます。
+メイン画面で 1P と 2P に別のゲーム種別を選ぶと、サイドの枠に異種戦の説明が出ます。
+
+- 一覧でエンジンを選び、「異種戦に対応している」に印を入れると、そのエンジンを異種戦に対応しているものとして扱います。
+  一覧の後ろに「[異種戦対応]」と出ます
+- 既定は「対応していない」です。同梱の YamaNEKO・KasugAI も対応していません
+- 対応していないエンジンは、相手が別のゲーム種別の時、相手の盤面を見ずに支援します(一人用と同じ考え方)
+- ぷよのエンジンは、相手がテトリスの時、対応していれば `battle` で相手の種類と自分への予告を受け取ります(「4. ぷよの規格」の
+  「異種戦(相手がテトリス)」)。相手の盤面は読みません。配ぷよ読み・相手のツモを覗くは使いません
+- テトリスのエンジンへ、相手がぷよであることを渡す中身は、まだ決めていません。今は対応しているエンジンも、相手の盤面を見ずに支援します
+- 相手のサイドが「支援なし」の時は、そのサイドの「このサイドのゲーム」を相手のゲーム種別とします。
+  「分からない」のままなら、相手のゲーム種別が分からないので、異種戦とはみなしません(相手を自分と同じゲームとして扱います)
+
 ### 設定ファイル
 
 登録した内容は `config/engines.json` に残ります。本体を閉じている間なら、直接書いてもかまいません。
@@ -97,10 +112,10 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 ```json
 {
   "engines": [
-    {"game": "puyo", "name": "YamaNEKO", "exe": "engines/yamaneko/engine/bin/yamaneko-bridge.exe", "args": [], "weights": ""},
-    {"game": "puyo", "name": "My Puyo AI", "exe": "C:/bots/mypuyo.exe", "args": [], "weights": ""},
-    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/run16.toml"},
-    {"game": "tetris", "name": "My Bot", "exe": "C:/bots/mybot.exe", "args": ["--threads", "4"], "weights": ""}
+    {"game": "puyo", "name": "YamaNEKO", "exe": "engines/yamaneko/engine/bin/yamaneko-bridge.exe", "args": [], "weights": "", "mixed": false},
+    {"game": "puyo", "name": "My Puyo AI", "exe": "C:/bots/mypuyo.exe", "args": [], "weights": "", "mixed": false},
+    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/run16.toml", "mixed": false},
+    {"game": "tetris", "name": "My Bot", "exe": "C:/bots/mybot.exe", "args": ["--threads", "4"], "weights": "", "mixed": false}
   ],
   "bundled": ["puyo/YamaNEKO", "tetris/KasugAI"]
 }
@@ -108,6 +123,7 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 
 - 相対パスは、本体のフォルダ(`UniversalEngineDock.exe` のあるフォルダ)から見ます
 - `bundled` は、登録へ入れた同梱のエンジンの印です。消すと、次に起動した時に同梱のエンジンを入れ直します
+- `mixed` は、異種戦に対応しているか(`true` / `false`)です。無ければ `false` として読みます
 
 ## 3. テトリスの規格(TBP)
 
@@ -358,11 +374,27 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 | `x`, `r`, `axis`, `child` | ○ | build と同じ |
 | `eval` | ○ | 評価値(整数) |
 | `label` | ○ | 手の意味: `build` 構築 / `main` 本線発火 / `harass` 潰し / `accept` 受け / `all_clear` 全消し / `prepare` 発火の準備 |
-| `self`, `enemy` | ○ | それぞれの盤面の analyze の答え |
+| `self`, `enemy` | ○ | それぞれの盤面の analyze の答え(異種戦では `enemy` は無くてよい) |
 | `ms`, `form`, `field_after` | | build と同じ |
 | `chain_after` | | この手で起きる連鎖 `{"count":5,"score":4840}` |
 | `plan_steps` | | 準備の手を含む攻撃なら、撃つまでの手数 |
 | `incoming`, `incoming_chain` | | 自分に降ると見積もったおじゃまの数・その連鎖数 |
+
+### 異種戦(相手がテトリス)
+
+ぷよぷよテトリス2のぷよ対テトリスで、エンジンを「異種戦に対応している」にしてある時だけ、相手がテトリスなら `battle` の
+`enemy` を相手の種類だけにして送ります。対応していないエンジンには、今までどおり `build` で聞きます。
+
+```json
+{"mode":"battle","target_point":70,
+ "self":{"field":["…13行…"],"queue":["RG","BY"],"attack":8,"attack_frame":0,"dropping":0,
+         "all_clear":false,"bonus":0,"chain_bonus":false},
+ "enemy":{"game":"tetris"}}
+```
+
+- `self` は、相手がぷよの時と同じです。`self.attack` は、テトリスから届いた予告のおじゃまの数(画面の予告の表示から読んだもの)です
+- `enemy` は `game` だけです。テトリスの盤面・ツモは送りません
+- 答えは `battle` と同じ形です。`enemy`(相手の盤面の analyze の答え)は無くてかまいません
 
 ### エラー
 

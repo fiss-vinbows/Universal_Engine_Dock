@@ -176,7 +176,6 @@ class TetrisAssistSession(QtCore.QObject):
             self.overlays[side] = overlay
             self.badges[side] = badge
         self._running = True
-        self._show_nameplates()
         # 除外できないと、自分が描いたドットを盤面のブロックとして読んでしまう。静かに壊れるので必ず知らせる
         if not excluded:
             QtWidgets.QMessageBox.warning(
@@ -198,11 +197,19 @@ class TetrisAssistSession(QtCore.QObject):
         side = next(iter(self.badges))  # 終了ボタンは最初の側のバーにある
         badge = self.badges[side]
         badge.layout().addWidget(widget)
+        # 表示中のバーに足した部品は、すぐには表示されず幅の計算に入らない(部品が潰れて重なる)。先に表示する
+        widget.show()
+        badge.layout().activate()
         badge.place(self.game_window, self.calibrations[side])  # 幅が変わったので置き直す(タイトルバーの中央)
         return True
 
-    def _show_nameplates(self) -> None:
-        """プレイヤー名の帯に、使っているエンジンの名前を重ねる。"""
+    def show_nameplates(self) -> None:
+        """プレイヤー名の帯に、使っているエンジンの名前を重ねる。
+
+        標準の支援モードでは出さない(人が打つ盤面に、エンジンの名前は要らない)。拡張(uedock/extension.py)が
+        session_ready で呼ぶと出る。札は支援モードを終える時に閉じる。"""
+        close_nameplates(self.nameplates)
+        self.nameplates = []
         if self.game_window is None or self.request.layout != LAYOUT_VERSUS:
             return
         w = self.game_window

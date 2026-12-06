@@ -44,6 +44,10 @@ board_reader が返すのは「そのフレームに見えているもの」で�
   - それ以外でも、設置で色ぷよが1個しか増えず、その列が12段目まで埋まっていれば、
     残りの1個(設置した組ぷよのもう一方の色)が13段目にあると推定する
   - その列の12段目が空になったら(落ちてきて見えるようになる)記憶を消す
+  - おじゃまも13段目に入る。予告が消えた(降り始めた)数より見えて増えた数が少なければ、
+    12段目まで埋まっていて、配られるはずの分(降った数 ÷ 6 個)が見えていない列の13段目に
+    おじゃまがあると推定する(実機の異種戦で、予告 7 → 見えたのは 5、予告 8 → 6 があった)。
+    端数がどの列に配られたか決められない時は、決まる列だけ足す
 
 色は board_reader のゲーム色名のまま扱う(ama のスロットへの写像は呼び出し側)。
 """
@@ -86,6 +90,9 @@ SPAWN_AFTER_STEP_MIN_SECONDS = 0.2
 NEXT_RESYNC_FRAMES = 8
 # 予告おじゃまはこの秒数同じ値が続いたら採用する(落下中のおじゃまが帯を横切る誤検出を除く)
 PENDING_STABLE_SECONDS = 0.15
+# 予告が減って(降り始めて)から、この秒数のうちに取り込んだおじゃまの増加を、その予告の分とみなす。
+# 実機では予告が 0 になって約 0.9 秒後に降り終わる
+INCOMING_GARBAGE_SECONDS = 3.0
 # ネクストは同じ値がこのフレーム数続いたら採用する(枠のぷよが移動中は別の色に見える)
 NEXT_STABLE_FRAMES = 2
 # ネクスト枠の入れ替わりが筋の通った読み(新しいネクスト = 以前のネクネク)なら、1回の読みで受け入れる
@@ -94,6 +101,11 @@ NEXT_EARLY_SWAP = True
 OBSERVED_STABLE_FRAMES = 2
 # 連鎖では最低4個消える。これ未満の減少は認識の揺れとみなす
 CHAIN_MIN_DECREASE = 3
+# 確定盤面から空に変わったマスがおじゃまだけの減少は、消去ではなく読み違いとみなして連鎖を始めない
+# (おじゃまは隣の色ぷよが消える時にしか消えない)。異種戦の灰色ブロックは、攻撃の演出(画面の明るさ・揺れ・
+# 光の筋)で空と読まれ、その上の列が浮いているとみなされて消え、偽の連鎖開始になった(2026-12-05 の実機、
+# 68 秒・105 秒)。読みが本当に変わった時に止まり続けないよう、この秒数続いたら通す
+GARBAGE_ONLY_LOSS_MAX_SECONDS = 1.0
 # 連鎖の各段の消去は、減少がこの秒数以内に連続していれば同じ段とみなす
 CHAIN_STEP_MERGE_SECONDS = 0.2
 # ネクストが読めない(演出がネクスト枠を覆う等)間の設置検出: 操作中に確定盤面より
@@ -453,12 +465,21 @@ class PlayerTracker:
     # 無ければその後の減少は消去ではない。確定盤面が基準の時(None)は従来どおり
     # 減少をそのまま消去とみなす(相手の引き金の組ぷよは盤面に無いことが多い)
     _raised_baseline_poppable: bool | None = None
+    _garbage_only_loss_since: float | None = None  # 「空に変わったのがおじゃまだけ」の減少を見始めた時刻
     _last_chain_step_t: float = -1.0
     _pending_candidate: tuple[int, float] | None = None  # (値, 最初に見た時刻)
     _next_candidate: tuple[Pair, Pair, int] | None = None  # (next1, next2, 連続フレーム数)
     _expected: list[list[str]] | None = None  # 先読み用: 次の設置後に期待する盤面
     _next_mismatch_frames: int = 0  # 新ネクスト≠旧ネクネク が続いているフレーム数
     _hidden: list[str] = field(default_factory=lambda: [EMPTY] * COLS)  # 13段目(画面に見えない)の記憶
+    # 降り始めたおじゃまの数(自分の連鎖中でない時に予告が減った分)と、最後に減った時刻。
+    # 13段目に入ったおじゃまの推定に使う
+    _incoming_garbage: int = 0
+    _incoming_garbage_t: float = 0.0
+    # 自分の連鎖中に予告が最後に減った分と、その時刻。相殺のことも、連鎖の終わりの検出より少し早く降り始めたことも
+    # あるので、連鎖の後すぐにおじゃまが降ってきた時だけ、降った数として使う
+    _chain_pending_drop: int = 0
+    _chain_pending_drop_t: float = 0.0
     settling_since: float = 0.0  # 取り込み待ちに入った時刻(診断用)
     last_unknown: bool = False  # 直近の観測に unknown セルがあったか(診断用)
     last_observed_text: str = ""  # 直近の観測盤面(診断用)
@@ -1121,10 +1142,13 @@ class PlayerTracker:
             return
 
         if settled != self._observed:
-            self._observed = settled
-            self._observed_since = snap.t
             count = count_puyos(settled)
             min_loss = UNANNOUNCED_MIN_LOSS if self._await_spawn_after_chain and not self.chain_active else CHAIN_MIN_DECREASE
+            if not self.chain_active and count <= self._settled_count - min_loss and self._garbage_only_loss(snap, cells, events):
+                self._observed_candidate = None  # 読み違いの観測は安定した観測として数えない
+                return
+            self._observed = settled
+            self._observed_since = snap.t
             if (
                 count <= self._settled_count - min_loss
                 and not self.chain_active
@@ -1248,6 +1272,28 @@ class PlayerTracker:
         # 観測が安定した: 確定盤面として取り込む
         self._take_in(snap, settled, events, "stable")
 
+    def _garbage_only_loss(self, snap: Snapshot, cells: list[list[str]], events: list[TrackerEvent]) -> bool:
+        """確定盤面から空に変わったマス(13段目・出現位置を除く)がおじゃまだけで、連鎖の始まりとみなさない時 True。
+        同じ状態が GARBAGE_ONLY_LOSS_MAX_SECONDS 続いたら False(読みが本当に変わったとみなして通す)。"""
+        vanished = [
+            (r, c)
+            for r in range(1, ROWS)
+            for c in range(COLS)
+            if (r, c) not in SPAWN_CELLS and self.settled[r][c] != EMPTY and cells[r][c] == EMPTY
+        ]
+        if not vanished or any(self.settled[r][c] != GARBAGE for r, c in vanished):
+            self._garbage_only_loss_since = None
+            return False
+        if self._garbage_only_loss_since is None:
+            self._garbage_only_loss_since = snap.t
+            where = "、".join(f"{ROWS - r}段目{c + 1}列目" for r, c in vanished[:6])
+            events.append(TrackerEvent("garbage_misread", snap.t, f"空に見えたのがおじゃまだけなので連鎖とみなさない({where})"))
+        if snap.t - self._garbage_only_loss_since >= GARBAGE_ONLY_LOSS_MAX_SECONDS:
+            # 通す。同じ状態が続く間は、もう止めない(記録も出さない)
+            self._garbage_only_loss_since = float("-inf")
+            return False
+        return True
+
     def _garbage_landed_reason(self, settled: list[list[str]]) -> str | None:
         """設置の2個とおじゃまが降り終わった盤面なら None。そうでなければ、まだ取り込めない理由(ログ用)。"""
         if count_garbage(settled) <= count_garbage(self.settled):
@@ -1353,6 +1399,57 @@ class PlayerTracker:
         out[0][c] = hidden_color
         return out
 
+    def _infer_hidden_garbage(self, snap: Snapshot, settled: list[list[str]]) -> tuple[list[list[str]], list[int]]:
+        """降ったおじゃまの一部が13段目に入って見えない時、その列の13段目におじゃまを足す(記憶にも残す)。
+
+        おじゃまは各列に (降った数 ÷ 6) 個ずつ配られ、端数は列を選んで1個ずつ配られる。
+        12段目まで埋まっていて、増えたおじゃまが配られるはずの数より少ない列は、13段目に入ったと決まる。
+        それでも足りない分(端数)は、入りうる列の数と同じ時だけ足す(どの列か決められない時は足さない)。
+        返り値は (盤面, 13段目に足した列)。"""
+        if self._incoming_garbage > 0 and snap.t - self._incoming_garbage_t > INCOMING_GARBAGE_SECONDS:
+            self._incoming_garbage = 0
+        if self._chain_pending_drop > 0 and snap.t - self._chain_pending_drop_t > INCOMING_GARBAGE_SECONDS:
+            self._chain_pending_drop = 0
+        if self._incoming_garbage <= 0 and self._chain_pending_drop <= 0:
+            return settled, []
+        added = [
+            sum(1 for r in range(1, ROWS) if settled[r][c] == GARBAGE and self.settled[r][c] != GARBAGE)
+            for c in range(COLS)
+        ]
+        visible = sum(added)
+        if visible <= 0:
+            return settled, []
+        incoming = self._incoming_garbage
+        if incoming <= 0 and self._chain_pending_drop >= visible and self.pending_garbage == 0:
+            # 予告がまだ残っている時は、候補とは別のおじゃま(残りの一部)が降ってきたかもしれないので使わない
+            # 連鎖の終わりの検出より少し前に予告が消えて、連鎖の後におじゃまが降ってきた(相殺ではなかった)。
+            # 実機では連鎖の終わりの 0.08 秒前に予告が 8 → 0 になり、6 個見えて 2 個が13段目に入っていた
+            incoming = self._chain_pending_drop
+        # このおじゃまの分は使い切った(残りがあっても、次の予告の分と混ぜない)
+        self._incoming_garbage = 0
+        self._chain_pending_drop = 0
+        missing = incoming - visible
+        if missing <= 0:
+            return settled, []
+        # 13段目に入りうる列: 12段目まで埋まっていて、13段目が空(色ぷよの記憶も無い)
+        open_cols = [c for c in range(COLS) if settled[1][c] != EMPTY and settled[0][c] == EMPTY]
+        base = incoming // COLS
+        chosen = [c for c in open_cols if added[c] < base]
+        rest = missing - len(chosen)
+        if rest > 0:
+            # 端数を受け取りうる列(配られる数ちょうどまで見えている、12段目まで埋まった列)
+            extra = [c for c in open_cols if c not in chosen and added[c] == base]
+            if 0 < len(extra) <= rest:
+                chosen += extra
+        if not chosen:
+            return settled, []
+        chosen.sort()
+        out = [row[:] for row in settled]
+        for c in chosen:
+            out[0][c] = GARBAGE
+            self._hidden[c] = GARBAGE
+        return out, chosen
+
     def with_invisible(self, board: list[list[str]]) -> list[list[str]]:
         """取り込み前の観測盤面に、読めない13段目のぷよを補った写し(記憶は変えない)。記憶している13段目と、直前に置いた
         組ぷよの片方だけが12段目に見える時の13段目を足す(取り込みの _apply_hidden・_infer_hidden_placement と同じ推定)。
@@ -1380,10 +1477,22 @@ class PlayerTracker:
     def _take_in(self, snap: Snapshot, settled: list[list[str]], events: list[TrackerEvent], reason: str) -> None:
         self._spawned_in_chain = False
         if reason == "expected":
-            # 期待盤面には13段目が含まれているので、その内容を記憶に引き継ぐ
-            self._hidden = list(settled[0])
+            # 期待盤面には13段目が含まれているので、その内容を記憶に引き継ぐ。
+            # ただし期待盤面で空の13段目でも、記憶にあるもの(推定した13段目のおじゃまなど)は残す。設置で13段目のものは
+            # 消えないので、空なのはエンジンに渡した盤面に無かっただけ(2026-12-05 の実機で、推定した13段目のおじゃまが
+            # 次の手番の取り込みで消えた)。12段目が空の列は落ちたはずなので残さない
+            hidden = [
+                settled[0][c] if settled[0][c] != EMPTY or settled[1][c] == EMPTY else self._hidden[c]
+                for c in range(COLS)
+            ]
+            self._hidden = hidden
+            if hidden != settled[0]:
+                settled = [list(hidden)] + [row[:] for row in settled[1:]]
         elif not self.chain_active:
             settled = self._infer_hidden_placement(settled)
+        hidden_garbage_cols: list[int] = []
+        if not self.chain_active:
+            settled, hidden_garbage_cols = self._infer_hidden_garbage(snap, settled)
         elif self.chain_expected is not None and self.chain_expected.steps >= self.chain_steps:
             # 連鎖の終わり: 下が消えると13段目のぷよも落ちるので、再現した連鎖後の盤面の13段目を記憶にする
             # (12段目が空の列は、見えている盤面と再現がずれているので記憶しない)
@@ -1443,6 +1552,9 @@ class PlayerTracker:
             events.append(TrackerEvent("chain_end", snap.t, detail))
         if garbage_after > garbage_before:
             note = f"(安定待ちで取り込み: {self.last_garbage_wait})" if reason == "stable" and self.last_garbage_wait else ""
+            if hidden_garbage_cols:
+                cols = "・".join(f"{c + 1}列" for c in hidden_garbage_cols)
+                note += f"(13段目に {len(hidden_garbage_cols)} 個と推定: {cols})"
             events.append(TrackerEvent("garbage_rise", snap.t, f"garbage {garbage_before}->{garbage_after}{note}"))
         self.last_garbage_wait = ""
         if placed_initial and self.next1 is not None:
@@ -1606,5 +1718,20 @@ class PlayerTracker:
         if self._pending_candidate is None or self._pending_candidate[0] != snap.pending_garbage:
             self._pending_candidate = (snap.pending_garbage, snap.t)
         elif snap.t - self._pending_candidate[1] >= PENDING_STABLE_SECONDS and snap.pending_garbage != self.pending_garbage:
+            # 自分の連鎖中でない時に予告が減ったら、その分が降り始めた(連鎖中の減少はふつうは相殺)。
+            # 足し合わせずに最後に減った分だけを使う: 連鎖の終わりの直後に記録された相殺(8 → 5)と、そのあと
+            # 降った分(5 → 0)を足して 8 と数えた(実際は 5)。少なく数えても13段目の推定が働かないだけで安全
+            if snap.pending_garbage < self.pending_garbage and not self.chain_active:
+                self._incoming_garbage = self.pending_garbage - snap.pending_garbage
+                self._incoming_garbage_t = snap.t
+            elif snap.pending_garbage < self.pending_garbage:
+                # 連鎖中の減少は、最後の1回だけ覚える(連鎖の後すぐに降ってきた時の候補)
+                self._chain_pending_drop = self.pending_garbage - snap.pending_garbage
+                self._chain_pending_drop_t = snap.t
+            elif snap.pending_garbage > self.pending_garbage:
+                # 予告が増えた: 貯めた「降り始めた数」は、読みの揺れ(4 → 0 → 5 と読んで 4+5 と数えた)と見分けられない
+                # ので捨てる。数えないと13段目の推定が働かないだけで、ありもしないおじゃまを足すよりは安全
+                self._incoming_garbage = 0
+                self._chain_pending_drop = 0
             self.pending_garbage = snap.pending_garbage
             events.append(TrackerEvent("pending", snap.t, f"pending={self.pending_garbage}"))

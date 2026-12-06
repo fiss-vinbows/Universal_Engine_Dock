@@ -324,3 +324,63 @@ class ChainReplayTest(unittest.TestCase):
             t += 0.1
         self.assertIn("chain_end", [e.kind for e in ev])
         self.assertNotIn("再現", [e.detail for e in ev if e.kind == "chain_end"][0])
+
+
+class GarbageOnlyLossTest(unittest.TestCase):
+    """確定盤面から空に変わったのがおじゃまだけなら、連鎖の始まりとみなさない(異種戦の灰色ブロックの読み違い)。"""
+
+    # 1列目: 1段目がおじゃま、その上に色ぷよ3個。2列目以降は色ぷよ
+    BASE = ["#RRYYP", "RGGBBP", "GYYRRB", "Y....."]
+
+    def make(self) -> PlayerTracker:
+        board = grid(self.BASE)
+        tr = PlayerTracker(
+            settled=board, current_pair=("red", "yellow"), next1=("green", "yellow"), next2=("purple", "red"),
+            settling=True, last_take_in_reason="simple",
+        )
+        tr._settled_count = sum(c != "empty" for row in board for c in row)
+        return tr
+
+    def feed_frames(self, tr, t0: float, board, seconds: float) -> list:
+        events = []
+        t = t0
+        while t < t0 + seconds:
+            events += tr.update(Snapshot(t, board, tr.next1, tr.next2, 0))
+            t += 1 / 30
+        return events
+
+    def misread(self) -> list[list[str]]:
+        # 1段目1列目のおじゃまだけが空に見える(上の3個は浮いているとみなされて消える)
+        board = grid(self.BASE)
+        board[12][0] = "empty"
+        return board
+
+    def test_garbage_misread_is_not_a_chain(self) -> None:
+        tr = self.make()
+        ev = self.feed_frames(tr, 1.0, self.misread(), 0.4)
+        kinds = [e.kind for e in ev]
+        self.assertNotIn("chain_start", kinds)
+        self.assertEqual(kinds.count("garbage_misread"), 1)
+        self.assertIn("1段目1列目", [e.detail for e in ev if e.kind == "garbage_misread"][0])
+        self.assertFalse(tr.chain_active)
+        # 読みが戻れば何も起きない
+        ev = self.feed_frames(tr, 1.4, grid(self.BASE), 0.2)
+        self.assertNotIn("chain_start", [e.kind for e in ev])
+
+    def test_long_lasting_change_is_let_through(self) -> None:
+        tr = self.make()
+        ev = self.feed_frames(tr, 1.0, self.misread(), 1.3)
+        kinds = [e.kind for e in ev]
+        self.assertEqual(kinds.count("chain_start"), 1)
+        self.assertEqual(kinds.count("garbage_misread"), 1)
+
+    def test_real_clear_with_colored_puyos_starts_a_chain(self) -> None:
+        # 色ぷよ(2段目〜4段目の赤緑黄ではなく、2列目の赤緑の4個)が消えた本物の消去
+        tr = self.make()
+        board = grid(self.BASE)
+        for r, c in ((12, 1), (12, 2), (11, 1), (11, 2)):
+            board[r][c] = "empty"
+        ev = self.feed_frames(tr, 1.0, board, 0.2)
+        kinds = [e.kind for e in ev]
+        self.assertEqual(kinds.count("chain_start"), 1)
+        self.assertNotIn("garbage_misread", kinds)

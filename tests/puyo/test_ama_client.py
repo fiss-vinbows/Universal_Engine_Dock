@@ -171,6 +171,32 @@ class ParseBattleTest(unittest.TestCase):
         self.assertTrue(move.self_analysis.harass.all_clear)
         self.assertEqual(move.reason, "")  # 理由の無い応答(ama)は空
 
+    def test_parse_battle_without_enemy(self) -> None:
+        # 異種戦(相手がテトリス)の応答には、相手の凝視の結果(enemy)が無い
+        from uedock.games.puyo.engine.ama_client import parse_battle
+
+        move = parse_battle({"x": 0, "r": "UP", "eval": 1, "axis": [0, 0], "child": [0, 1], "label": "accept",
+                             "self": self._ANALYSIS, "ms": 10})
+        self.assertEqual(move.label, "accept")
+        self.assertIsNone(move.enemy_analysis)
+
+    def test_battle_mixed_sends_only_the_opponent_game(self) -> None:
+        # 相手がテトリスの時は battle の enemy を {"game": "tetris"} だけにし、自分への予告は self.attack で渡す
+        sent: list[dict] = []
+        client = AmaClient.__new__(AmaClient)  # ブリッジは起動しない
+        client._send = sent.append
+        client._recv = lambda: {"x": 2, "r": "UP", "eval": 5, "axis": [2, 0], "child": [2, 1], "label": "accept",
+                                "self": self._ANALYSIS, "reason": "BUILD_CHAIN"}
+        me = PlayerState(PuyoField(), ["RG", "BY"], attack=8)
+        move = client.battle_mixed(me, "tetris", target_point=60)
+        self.assertEqual(sent[0]["mode"], "battle")
+        self.assertEqual(sent[0]["enemy"], {"game": "tetris"})
+        self.assertEqual((sent[0]["self"]["attack"], sent[0]["self"]["queue"]), (8, ["RG", "BY"]))
+        self.assertEqual(sent[0]["target_point"], 60)
+        self.assertEqual(json.loads(move.request), sent[0])
+        self.assertEqual(move.label, "accept")
+        self.assertIsNone(move.enemy_analysis)
+
     def test_parse_battle_reason(self) -> None:
         # 自作AI のブリッジが返す判断の理由(返しの上回り・とどめの確認用)をログ用に読む
         from uedock.games.puyo.engine.ama_client import parse_battle

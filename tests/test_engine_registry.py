@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import tests.config_isolation as isolation
-from uedock.assist import build_requests
+from uedock.assist import build_requests, mixed_note
 from uedock.engine_registry import EngineEntry, Registry, SideSelection, available_engines, bundled_engine
 from uedock.game_mode import LAYOUT_SOLO, LAYOUT_VERSUS, NO_GAME, EngineSpec, GameMode
 from uedock.plugin_loader import PluginManager
@@ -52,6 +53,17 @@ class TestRegistry(unittest.TestCase):
         loaded = Registry.load()
         self.assertEqual(loaded.engines, registry.engines)
         self.assertEqual([e.name for e in loaded.for_game("tetris")], ["Cold Clear 2"])
+
+    def test_mixed_is_saved_and_missing_means_not_supported(self) -> None:
+        registry = Registry([EngineEntry("puyo", "ama", "ama-bridge.exe", mixed=True), EngineEntry("tetris", "cc2", "cc2.exe")])
+        registry.save()
+        self.assertEqual([e.mixed for e in Registry.load().engines], [True, False])
+        self.assertTrue(Registry.load().engines[0].spec().mixed)
+        # 異種戦の項目が無い前の版の登録は、対応していないとして読む。true 以外の値も対応していないとする
+        path = isolation.ROOT / "config" / "engines.json"
+        path.write_text('{"engines": [{"game": "puyo", "name": "a", "exe": "a.exe"},'
+                        ' {"game": "puyo", "name": "b", "exe": "b.exe", "mixed": "yes"}]}', encoding="utf-8")
+        self.assertEqual([e.mixed for e in Registry.load().engines], [False, False])
 
     def test_broken_file_is_ignored(self) -> None:
         path = isolation.ROOT / "config" / "engines.json"
@@ -187,6 +199,23 @@ class TestSideSelection(unittest.TestCase):
         # ぷよに切り替えて戻しても、ゲーム種別ごとの選択が残る
         self.assertEqual(loaded.engine_name("1p", modes()["puyo"]), "ama")
 
+    def test_played_game_of_a_side_without_assist(self) -> None:
+        selection = SideSelection(games={"1p": "puyo", "2p": NO_GAME})
+        self.assertEqual(selection.played_game("2p"), NO_GAME, "決めていないのに種類があるとした")
+        selection.set_played("2p", "tetris")
+        self.assertEqual(selection.played_game("2p"), "tetris")
+        self.assertEqual(selection.played_game("1p"), "puyo", "支援するサイドは選んだゲーム種別")
+        selection.save()
+        self.assertEqual(SideSelection.load().played_game("2p"), "tetris")
+        # 支援するサイドにすると、選んだゲーム種別が優先する(決めた種類は覚えたまま)
+        selection.set_game("2p", "puyo")
+        self.assertEqual(selection.played_game("2p"), "puyo")
+        selection.set_game("2p", NO_GAME)
+        self.assertEqual(selection.played_game("2p"), "tetris")
+        selection.set_played("2p", NO_GAME)
+        selection.save()
+        self.assertEqual(SideSelection.load().played_game("2p"), NO_GAME)
+
     def test_resolve(self) -> None:
         registry = Registry([EngineEntry("tetris", "Cold Clear 2", str(EXE))])
         selection = SideSelection()
@@ -235,6 +264,70 @@ class TestBuildRequests(unittest.TestCase):
         self.assertEqual(requests[1][1].opponents, {"2p": "puyo"})
         self.assertEqual(requests[0][1].sides[0].engine.name, "YamaNEKO")
         self.assertEqual(requests[1][1].sides[0].engine.name, "KasugAI")
+
+    def test_mixed_battle_only_for_engines_that_support_it(self) -> None:
+        registry = Registry([EngineEntry("tetris", "Mixed Bot", str(EXE), mixed=True)])
+        selection = SideSelection(games={"1p": "puyo", "2p": "tetris"}, engines={"2p": {"tetris": "Mixed Bot"}})
+        requests, error = build_requests(selection, modes(), registry, PluginManager(), None)
+        self.assertIsNone(error)
+        (_, puyo), (_, tetris) = requests
+        self.assertEqual((puyo.game, tetris.game), ("puyo", "tetris"))
+        self.assertEqual((puyo.mixed_opponent("1p"), tetris.mixed_opponent("2p")), ("tetris", "puyo"))
+        # 同梱の YamaNEKO は対応していない。異種戦に対応した印のあるエンジンだけ
+        self.assertFalse(puyo.mixed_battle("1p"))
+        self.assertTrue(tetris.mixed_battle("2p"))
+        self.assertFalse(tetris.mixed_battle("1p"), "受け持たないサイドを異種戦とした")
+
+    def test_not_mixed_with_the_same_game_or_no_assist(self) -> None:
+        registry = Registry([EngineEntry("puyo", "Mixed", str(EXE), mixed=True)])
+        for games in ({"1p": "puyo", "2p": "puyo"}, {"1p": "puyo", "2p": NO_GAME}):
+            selection = SideSelection(games=games, engines={"1p": {"puyo": "Mixed"}, "2p": {"puyo": "Mixed"}})
+            requests, _ = build_requests(selection, modes(), registry, PluginManager(), None)
+            request = requests[0][1]
+            self.assertEqual(request.mixed_opponent("1p"), NO_GAME, games)
+            self.assertFalse(request.mixed_battle("1p"), games)
+            self.assertEqual(mixed_note(selection, "1p", modes(), registry), "", games)
+        # 一人用は対戦ではない
+        selection = SideSelection(layout=LAYOUT_SOLO, games={"solo": "puyo", "1p": "puyo", "2p": "tetris"})
+        self.assertEqual(mixed_note(selection, "solo", modes(), registry), "")
+        self.assertEqual(mixed_note(selection, "1p", modes(), registry), "")
+
+    def test_opponent_without_assist_uses_the_played_game(self) -> None:
+        selection = SideSelection(games={"1p": "puyo", "2p": NO_GAME})
+        requests, _ = self.build(selection)
+        self.assertEqual(requests[0][1].opponents, {"1p": NO_GAME})
+        self.assertEqual(mixed_note(selection, "1p", modes(), Registry()), "")
+        selection.set_played("2p", "tetris")
+        requests, _ = self.build(selection)
+        request = requests[0][1]
+        self.assertEqual(request.opponents, {"1p": "tetris"})
+        self.assertEqual(request.mixed_opponent("1p"), "tetris")
+        self.assertIn("相手はテトリスです", mixed_note(selection, "1p", modes(), Registry()))
+        # 一人用のタブでは使わない
+        selection.layout = LAYOUT_SOLO
+        selection.set_game("solo", "puyo")
+        requests, _ = self.build(selection)
+        self.assertEqual(requests[0][1].opponents, {})
+
+    def test_mixed_note(self) -> None:
+        registry = Registry([EngineEntry("tetris", "Mixed Bot", str(EXE), mixed=True)])
+        selection = SideSelection(games={"1p": "puyo", "2p": "tetris"}, engines={"2p": {"tetris": "Mixed Bot"}})
+        self.assertEqual(mixed_note(selection, "1p", modes(), registry),
+                         "異種戦: 相手はテトリスです。YamaNEKO は異種戦に対応していないので、相手の盤面を見ずに支援します")
+        # テトリスのゲームモードには、ぷよが相手の時に渡す中身がまだ無い(mixed_opponents が空)
+        self.assertEqual(mixed_note(selection, "2p", modes(), registry),
+                         "異種戦: 相手はぷよです。Mixed Bot は異種戦に対応していますが、ぷよが相手の時にエンジンへ渡す中身は"
+                         "まだありません。相手の盤面を見ずに支援します")
+
+    def test_mixed_note_when_the_opponent_is_passed_to_the_engine(self) -> None:
+        # ぷよのゲームモードは、テトリスが相手の時に相手の種類と予告を渡せる(mixed_opponents)
+        registry = Registry([EngineEntry("puyo", "Mixed Puyo", str(EXE), mixed=True)])
+        selection = SideSelection(games={"1p": "puyo", "2p": "tetris"}, engines={"1p": {"puyo": "Mixed Puyo"}})
+        m = modes()
+        m["puyo"] = replace(m["puyo"], mixed_opponents=("tetris",))
+        self.assertEqual(mixed_note(selection, "1p", m, registry),
+                         "異種戦: 相手はテトリスです。Mixed Puyo は異種戦に対応しているので、"
+                         "相手がテトリスであることと自分への予告をエンジンへ伝えます(相手の盤面は読みません)")
 
     def test_only_sides_of_the_layout(self) -> None:
         selection = SideSelection(layout=LAYOUT_SOLO, games={"1p": "puyo", "2p": "puyo", "solo": "tetris"})

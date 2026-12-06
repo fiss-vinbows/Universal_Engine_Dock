@@ -1,4 +1,4 @@
-"""OBS のブラウザソースに、Universal Engine Dock の表示(ドット・情報パネル・エンジン名の札)を出す(OBS 出力プラグイン)。
+"""OBS のブラウザソースに、Universal Engine Dock の表示(ドット・情報パネルなど)を出す(OBS 出力プラグイン)。
 
 Universal Engine Dock の表示は、自分のドットを盤面として読まないよう画面の取り込みから外している(WDA_EXCLUDEFROMCAPTURE)ので、
 OBS の画面・ウィンドウ・ゲームの取り込みには写らない。そこで、取り込みから外したウィンドウを Qt の描画(QWidget.render)で
