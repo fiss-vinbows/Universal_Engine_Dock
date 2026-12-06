@@ -412,6 +412,9 @@ class AssistWorker(QtCore.QThread):
         # 開始前の初手: 組ぷよの並び(2組または3組) → 計算した手。開始の出現で、出現した組ぷよ・ネクストに合うものを先読みとして使う
         self._opening_moves: dict[tuple[Pair, ...], BattleMove] = {}
         self._opening_requested: set[tuple[Pair, ...]] = set()  # 思考スレッドに依頼済みの並び
+        # 試合開始の出現で、計算済みの初手を1つ使ったか。使った後に遅れて届いた初手(開始直前の枠の入れ替わりで
+        # 頼み直した分)は、もう送った手を上書きしてしまうので使わない(2026-12-06、x=4 を送った後に x=5 で上書きした)
+        self._opening_used = False
         self._banner_detectors = {"self": AllClearBannerDetector(), "enemy": AllClearBannerDetector()}
         self._empty_since: float | None = None  # 判定対象の盤面がすべて空になった時刻
         self._stuck_logged: set[tuple[str, float]] = set()  # (誰, 最後に取り込めた時刻)
@@ -523,6 +526,7 @@ class AssistWorker(QtCore.QThread):
         self._banner_detectors = {"self": AllClearBannerDetector(), "enemy": AllClearBannerDetector()}
         self._opening_moves = {}
         self._opening_requested = set()
+        self._opening_used = False
         self._on_new_game()
         self._empty_since = None
         self._attack = None
@@ -861,8 +865,17 @@ class AssistWorker(QtCore.QThread):
                 self._log(f"[{t:7.2f}s] 開始前の初手計算をスキップ: {exc}")
                 continue
             kind = "open3" if len(seq) > 2 else "open2"
-            self._dispatch(kind, {"t": t, "seq": seq},
-                           lambda pairs=pairs: self.client.solo(PuyoField(), pairs, history=[]))
+            self._dispatch(kind, {"t": t, "seq": seq}, lambda pairs=pairs: self._opening_think(pairs))
+
+    def _opening_think(self, pairs: list[str]) -> BattleMove:
+        """開始前の初手の思考。異種戦なら、2手目からと同じく battle で相手の種類を伝えて聞く。
+        1人用の要求で聞くと、エンジンの異種戦向けの設定(例: YamaNEKO の対テトリスで右に高く積む)が初手だけ効かない
+        (2026-12-06、空の盤面の初手だけ左端に置いていた)。異種戦でなければ、今までどおり solo で聞く。"""
+        if self.mixed_opponent:
+            # 開始前なので予告は無い。異種戦では配ぷよ読みを使わないので、2手目からと同じく history・placed は送らない
+            state = PlayerState(PuyoField(), list(pairs))
+            return self.client.battle_mixed(state, self.mixed_opponent, target_point=self._target_point())
+        return self.client.solo(PuyoField(), pairs, history=[])
 
     def _apply_opening(self, ctx: dict, move: BattleMove | None, exc: BaseException | None) -> None:
         """開始前の初手の計算結果を残す。開始の後に届き、出現した組ぷよと合えば、その場で送る。"""
@@ -877,8 +890,12 @@ class AssistWorker(QtCore.QThread):
         self._log(f"[{t:7.2f}s] 開始前の初手: 第1手={seq[0]} 第2手={seq[1]} 第3手={seq[2] if len(seq) > 2 else None} → x={move.x} {move.rotation} form={move.form} ({move.think_ms}ms)")
         me = self.trackers["self"]
         if me.current_pair is not None:
+            if self._opening_used:
+                self._log("           開始前の初手が開始の後に届いた: 開始で別の計算済みの初手を使ったので捨てます")
+                return
             if me.turn == 0 and (seq[0], seq[1]) == (me.current_pair, me.next1) and self._select_opening(me):
                 self._log("           開始前の初手が開始の後に届いた: 先読みとして使います")
+                self._opening_used = True
                 self._precomputed_ready(me)
             return
         # 表示は今の枠の解釈に合うもの(入れ替わりの後なら3組の方)
@@ -936,7 +953,8 @@ class AssistWorker(QtCore.QThread):
         先に出し(色はネクストから読んだ新しい組ぷよ)、無ければドットを消してパネルだけ残す。
         turn_ready で思考が終われば正式な提案で上書きされる。"""
         if me.turn == 0 and count_puyos(me.settled) == 0:
-            self._select_opening(me)  # 試合開始: 計算済みの初手から、出現した組ぷよに合うものを使う
+            # 試合開始: 計算済みの初手から、出現した組ぷよに合うものを使う
+            self._opening_used = self._select_opening(me) or self._opening_used
         self._precomputed_ready(me)
         data = self._last_data
         if data is None:

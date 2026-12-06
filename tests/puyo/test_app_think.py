@@ -12,7 +12,7 @@ from PyQt6 import QtWidgets  # noqa: E402
 
 from uedock.games.puyo.worker import AssistWorker  # noqa: E402
 from uedock.games.puyo.engine.ama_client import BattleMove  # noqa: E402
-from uedock.games.puyo.engine.puyo_field import COLS, ROWS  # noqa: E402
+from uedock.games.puyo.engine.puyo_field import COLS, ROWS, PuyoField  # noqa: E402
 from uedock.games.puyo.engine.tracker import PlayerTracker  # noqa: E402
 from uedock.games.puyo.overlay.renderer import OverlayDrawData  # noqa: E402
 from uedock.games.puyo.vision.cell_classifier import EMPTY  # noqa: E402
@@ -103,6 +103,26 @@ class MixedBattleTest(unittest.TestCase):
         self.assertEqual((kind, game, sent.attack), ("battle_mixed", "tetris", 8))
         self.assertEqual(target, 70)  # 最初の組ぷよが出る前のマージンタイム
         self.assertIn("異種戦(相手=tetris", worker._mode_text())
+
+    def test_opening_preview_uses_battle_mixed(self) -> None:
+        # 開始前の初手も、2手目からと同じく battle で相手の種類を伝えて聞く(1人用の要求だと、
+        # エンジンの対テトリス向けの設定が初手だけ効かず、空の盤面で左端に置いていた)
+        client = self._Client()
+        worker = AssistWorker(calibration=None, client=client, debug_log_path=None, solo=True,  # type: ignore[arg-type]
+                              mixed_opponent="tetris")
+        sent = worker._opening_think(["RG", "BY"])
+        self.assertEqual(sent, "mixed")
+        kind, state, game, target = client.calls[0]
+        self.assertEqual((kind, game, target), ("battle_mixed", "tetris", 70))
+        self.assertEqual(state.pairs, ["RG", "BY"])
+        self.assertEqual(state.attack, 0)
+        self.assertEqual(state.field.to_rows(), PuyoField().to_rows())
+        self.assertIsNone(state.history)
+
+    def test_opening_preview_without_mixed_opponent_stays_solo(self) -> None:
+        client = self._Client()
+        worker = AssistWorker(calibration=None, client=client, debug_log_path=None, solo=True)  # type: ignore[arg-type]
+        self.assertEqual(worker._opening_think(["RG", "BY"]), "solo")
 
     def test_without_mixed_opponent_solo_stays_build(self) -> None:
         client = self._Client()
@@ -509,6 +529,32 @@ class RethinkPolicyTest(unittest.TestCase):
         worker._on_self_spawn(me)
         self.assertEqual(worker._precomputed[1], (("blue", "blue"), ("purple", "red")))
         self.assertIs(worker._precomputed[2], three)
+
+    def test_late_opening_does_not_replace_used_one(self) -> None:
+        # 開始で計算済みの初手(2組)を使った後に、開始直前の枠の入れ替わりで頼み直した初手(3組)が遅れて届いても、
+        # もう送った手を上書きしない(2026-12-06: x=4 を送った後に x=5 で先読みを置き直し、着地した盤面と合わなかった)
+        two = _move("build", (12, 3), (12, 4))
+        worker, _, _ = self._worker([two])
+        me = worker.trackers["self"]
+        me.current_pair, me.next1, me.next2 = None, ("red", "red"), ("green", "yellow")
+        worker._opening_preview(0.5, me)
+        me.current_pair, me.next1, me.next2 = ("red", "red"), ("green", "yellow"), ("green", "green")
+        worker._on_self_spawn(me)
+        self.assertIs(worker._precomputed[2], two)
+        late = _move("build", (12, 4), (11, 4))
+        worker._apply_opening({"t": 2.0, "seq": (("red", "red"), ("green", "yellow"), ("green", "green"))}, late, None)
+        self.assertIs(worker._precomputed[2], two)
+
+    def test_late_opening_used_when_none_was_ready_at_start(self) -> None:
+        # 開始の時に計算済みの初手が無かった時は、今までどおり遅れて届いた初手を先読みとして使う
+        worker, _, _ = self._worker([])
+        me = worker.trackers["self"]
+        me.current_pair, me.next1, me.next2 = ("red", "red"), ("green", "yellow"), ("green", "green")
+        worker._on_self_spawn(me)
+        self.assertIsNone(worker._precomputed)
+        late = _move("build", (12, 4), (11, 4))
+        worker._apply_opening({"t": 2.0, "seq": (("red", "red"), ("green", "yellow"), ("green", "green"))}, late, None)
+        self.assertIs(worker._precomputed[2], late)
 
 
     def test_precompute_kept_when_board_taken_in_during_same_turn(self) -> None:
