@@ -238,11 +238,14 @@ def _remember(obj, attr: str, text) -> None:  # noqa: ANN001
         try:
             # 訳さない文言は覚えない(言語を切り替えても書き直さない)
             obj.setProperty(_PROPERTY.format(attr), None if isinstance(text, Raw) else str(text))
-        except (RuntimeError, TypeError):
+        except (RuntimeError, TypeError, AttributeError):
+            # QListWidgetItem など QObject でないものは setProperty を持たない。覚えずにそのまま使う
             pass
 
 
 def _source(obj, attr: str) -> str | None:  # noqa: ANN001
+    if not hasattr(obj, "property"):
+        return None
     value = obj.property(_PROPERTY.format(attr))
     return value if isinstance(value, str) else None
 
