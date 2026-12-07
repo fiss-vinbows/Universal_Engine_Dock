@@ -393,14 +393,9 @@ class PracticeWindow(QtWidgets.QWidget):
         self.priority_btn = ToggleSwitch("優先", "テンプレ", "AI")
         self.hints_btn.clicked.connect(lambda _c=False: self.perform("toggle_hints"))
         self.priority_btn.clicked.connect(lambda _c=False: self.perform("toggle_priority"))
-        # AIを Cold Clear 2 / プラグインが足した思考エンジン(src/plugin_api.py の engines)から選ぶ
-        self.engine_btn = ToggleSwitch("AI", "CC2", "プラグイン")
-        self.engine_btn.clicked.connect(lambda _c=False: self._toggle_engine())
-        self._plugin_engine = None  # Cold Clear 2 と切り替えるエンジン(名前, (exe, 重み))。_apply_engineで調べる
         next_box.addSpacing(8)
         next_box.addWidget(self.hints_btn)
         next_box.addWidget(self.priority_btn)
-        next_box.addWidget(self.engine_btn)
         next_box.addWidget(self.show_rec_check)
         next_box.addWidget(self.show_steps_check)
         next_box.addWidget(self.rec_label)
@@ -589,37 +584,12 @@ class PracticeWindow(QtWidgets.QWidget):
         self.board_view.state = state
 
     # ---- トグル ----
-    # ---- AIの切り替え ----
+    # ---- AIのエンジン ----
     def _apply_engine(self) -> None:
-        """表示の設定(use_plugin_engine)に合わせてAIのエンジンを選ぶ。もう一方のエンジンが無いときは同梱の KasugAI。
-
-        もう一方のエンジンは、メイン画面の 1P でテトリスに選んだもの(KasugAI を選んでいる時は、
-        プラグイン・登録したエンジンの最初の1つ)。
-        """
+        """シミュレーターのAIは常に同梱の KasugAI(別のエンジンへの切り替えは設けない)。"""
         from uedock.games.tetris.engine.cold_clear_client import ColdClearClient
-        from uedock.games.tetris.engine.registry import DEFAULT_ENGINE, available_engines, preferred_engine_name
 
-        others = {k: v for k, v in available_engines().items() if k != DEFAULT_ENGINE}
-        wanted = preferred_engine_name()
-        name = wanted if wanted in others else next(iter(others), None)
-        self._plugin_engine = None if name is None else (name, others[name])
-        self.engine_btn.on_text = name or "他のエンジン"
-        self.engine_btn.setEnabled(self._plugin_engine is not None)
-        self.engine_btn.setToolTip(
-            "KasugAI(同梱)と、メイン画面の「思考エンジン」で選んだエンジンを切り替えます。"
-            + ("" if self._plugin_engine else "\nKasugAI のほかに思考エンジン(登録・プラグイン)が無いため使えません。")
-        )
-        if self.view["use_plugin_engine"] and self._plugin_engine is not None:
-            label, engine = self._plugin_engine
-        else:
-            engine, label = None, AI_LABEL  # None は同梱の KasugAI(ColdClearClient の既定)
-        self.advisor.set_engine(lambda: ColdClearClient(engine), label)
-
-    def _toggle_engine(self) -> None:
-        self.view["use_plugin_engine"] = not self.view["use_plugin_engine"]
-        keybindings.save_view(self.view, self.view_path)
-        self._apply_engine()
-        self.refresh()
+        self.advisor.set_engine(lambda: ColdClearClient(None), AI_LABEL)  # None は同梱の KasugAI
 
     def _refresh_toggles(self, show: bool) -> None:
         keys = self.bindings
@@ -630,8 +600,7 @@ class PracticeWindow(QtWidgets.QWidget):
         self.priority_btn.set_title(f"優先 ({keys.get('toggle_priority', '')})")
         # 非表示のときは推奨配置・操作手順・候補欄をまとめて隠す(自力で練習する用)
         # 提示を非表示にしたときは優先(テンプレ⇔AI)も隠す
-        self.engine_btn.setChecked(self.view["use_plugin_engine"] and self._plugin_engine is not None)
-        widgets = [self.priority_btn, self.engine_btn, self.show_rec_check, self.show_steps_check, self.rec_label, self.candidate_title,
+        widgets = [self.priority_btn, self.show_rec_check, self.show_steps_check, self.rec_label, self.candidate_title,
                    self.cycle_btn, self.candidate_scope, *self.candidate_buttons]
         for widget in widgets:
             widget.setVisible(show)

@@ -139,8 +139,8 @@ def save_repeat(settings: dict[str, int], path: Path | None = None) -> None:
 # ---- 表示の設定(提示の表示/非表示、テンプレ優先/AI優先) ----
 # トグルで切り替え、次回も同じ状態で開く
 VIEW_PATH = config_dir() / "tetris_education_view.json"
-# ren_analysis: 無限中あけRENのAI解析。use_plugin_engine: シミュレーターのAIをプラグインの思考エンジンにする
-DEFAULT_VIEW = {"show_hints": True, "prefer_ai": False, "ren_analysis": True, "use_plugin_engine": False}
+# ren_analysis: 無限中あけRENのAI解析
+DEFAULT_VIEW = {"show_hints": True, "prefer_ai": False, "ren_analysis": True}
 
 
 # 候補欄に出す候補の表示/非表示。キーは "show:<候補のID>"(既定は表示)

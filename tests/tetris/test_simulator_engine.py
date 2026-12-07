@@ -1,8 +1,4 @@
-"""シミュレーターのAIの切り替え(同梱の KasugAI / プラグイン・登録の思考エンジン)のテスト。
-
-シミュレーターだけでAIを選べるようにする。
-プラグイン方式: Cold Clear 2 以外の思考エンジンはプラグイン(src/plugin_api.py の engines)が足す。
-"""
+"""シミュレーターのAIのテスト。AIは常に同梱の KasugAI(切り替えのスイッチは設けない)。"""
 
 from __future__ import annotations
 
@@ -96,57 +92,28 @@ class TestSimulatorEngineSwitch(unittest.TestCase):
     def test_without_other_engine_only_kasugai(self) -> None:
         window = self._window()
         try:
-            self.assertFalse(window.engine_btn.isEnabled(), "思考エンジンのプラグインが無いのに選べる")
+            self.assertFalse(hasattr(window, "engine_btn"), "AIの切り替えスイッチは設けない")
             self.assertEqual(window.advisor.ai_label, "KasugAI")
             window.advisor.update(window.state)
             self.assertIsNone(_FakeClient.created[-1], "エンジンを指定せず、同梱の KasugAI で起動する")
         finally:
             window.close()
 
-    def test_switch_to_plugin_engine_and_remember(self) -> None:
-        exe = self._add_engine_plugin()
-        window = self._window()
-        try:
-            self.assertTrue(window.engine_btn.isEnabled())
-            self.assertEqual(window.engine_btn.on_text, "試験AI", "切り替えにプラグインのエンジンの名前を出す")
-            window.engine_btn.click()
-            self.assertEqual(window.advisor.ai_label, "試験AI")
-            self.assertTrue(keybindings.load_view()["use_plugin_engine"], "選んだAIを覚えていない")
-            window.advisor.update(window.state)
-            self.assertEqual(_FakeClient.created[-1], (exe, None), "プラグインのエンジンで起動していない")
-        finally:
-            window.close()
-        reopened = self._window()
-        try:
-            self.assertTrue(reopened.engine_btn.isChecked(), "次に開いたときプラグインのエンジンに戻っていない")
-            self.assertEqual(reopened.advisor.ai_label, "試験AI")
-        finally:
-            reopened.close()
-
-    def test_engine_selected_on_main_screen_is_used(self) -> None:
-        # メイン画面の 1P でテトリスに選んだ(登録した)エンジンを、KasugAI と切り替える相手にする
+    def test_kasugai_even_with_other_engines(self) -> None:
+        # プラグインやメイン画面で別のエンジンを選んでいても、シミュレーターは KasugAI を使う
         self._add_engine_plugin()
         exe = Path(sys.executable)
         engine_registry.Registry([engine_registry.EngineEntry("tetris", "登録AI", str(exe))]).save()
         selection = engine_registry.SideSelection()
         selection.set_engine("1p", "tetris", "登録AI")
         selection.save()
+        # 以前の版で保存された切り替えの設定が残っていても無視する
         keybindings.save_view(dict(keybindings.DEFAULT_VIEW, use_plugin_engine=True))
         window = self._window()
         try:
-            self.assertEqual(window.engine_btn.on_text, "登録AI")
-            self.assertEqual(window.advisor.ai_label, "登録AI")
-        finally:
-            window.close()
-
-    def test_disabled_engine_plugin_falls_back_to_kasugai(self) -> None:
-        self._add_engine_plugin()
-        plugin_loader.save_disabled({"test_engine"})
-        keybindings.save_view(dict(keybindings.DEFAULT_VIEW, use_plugin_engine=True))
-        window = self._window()
-        try:
-            self.assertFalse(window.engine_btn.isEnabled())
-            self.assertEqual(window.advisor.ai_label, "KasugAI", "無効にしたプラグインのエンジンを使っている")
+            self.assertEqual(window.advisor.ai_label, "KasugAI")
+            window.advisor.update(window.state)
+            self.assertIsNone(_FakeClient.created[-1], "別のエンジンで起動している")
         finally:
             window.close()
 
