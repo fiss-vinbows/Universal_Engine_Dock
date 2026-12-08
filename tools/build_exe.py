@@ -2,7 +2,7 @@
 
 使い方: venv\\Scripts\\python tools\\build_exe.py [版(例 0.1.0)]
 前提: venv に pyinstaller が入っていること。同梱する思考エンジンなどが、並べて置いたリポジトリでビルド済みであること
-    - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の run16.toml・styles.toml・b2b.toml・rydia.toml
+    - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の run16.toml・styles.toml・b2b.toml・rydia.toml・kain.toml
     - YamaNEKO: ../Puyo-YamaNEKO/engine/bin/yamaneko-bridge.exe と ../Puyo-YamaNEKO/weights/ の重み
     - 継続パフェの計算(pc-odds): ../Tetris/native/pc-odds/target/release/pc-odds.exe
 ama と Cold Clear 2 は同梱しない。
@@ -43,6 +43,8 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "b2b.toml", "kasugai/b2b.toml"),
     # 打ち方 rydia の重み(表にあるのに無いと、style=rydia の KasugAI は起動してすぐ終わる。2026-12-07)
     (WORK / "TetrisAI" / "config" / "weights" / "rydia.toml", "kasugai/rydia.toml"),
+    # 打ち方 kain の重み(KasugAI v1.1.0 Kain = Rydia + C-Spin の屋根の読み。2026-12-08)
+    (WORK / "TetrisAI" / "config" / "weights" / "kain.toml", "kasugai/kain.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの4つだけ
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
