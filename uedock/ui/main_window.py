@@ -51,6 +51,7 @@ from ..recording import (
 from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY, FEATURE_RECORDING
 from ..plugin_loader import PluginManager, save_disabled, save_extra_dirs, set_current
 from .engine_dialog import EngineRegistryDialog
+from .game_keys_dialog import GameKeysDialog
 from .obs_dialog import ObsGuideDialog
 from .plugin_dialog import PluginDialog
 from .recording_dialog import RecordingSettingsDialog
@@ -342,6 +343,10 @@ class MainWindow(QtWidgets.QWidget):
         self.plugin_btn = QtWidgets.QPushButton("プラグイン…")
         self.plugin_btn.clicked.connect(self._open_plugins)
         row.addWidget(self.plugin_btn)
+        self.game_keys_btn = QtWidgets.QPushButton("ゲームのキー設定…")
+        self.game_keys_btn.setToolTip("プラグインがゲームへ操作を送る時に押すキー・ボタンを、ゲーム側のキー設定に合わせます")
+        self.game_keys_btn.clicked.connect(self._open_game_keys)
+        row.addWidget(self.game_keys_btn)
         row.addStretch(1)
         self._tool_layout = row  # プラグインの拡張が足すボタンの置き場(add_tool_widget)
         root.addLayout(row)
@@ -632,7 +637,7 @@ class MainWindow(QtWidgets.QWidget):
     def _set_running(self, running: bool) -> None:
         self.assist_btn.setText("支援モード終了" if running else "支援モード開始")
         # 動いている間は、選択と登録を変えさせない(始めた時の設定とずれる)
-        for widget in (self.tabs, self.engine_btn, self.plugin_btn, self.calibrate_row, *self._locked_widgets):
+        for widget in (self.tabs, self.engine_btn, self.plugin_btn, self.game_keys_btn, self.calibrate_row, *self._locked_widgets):
             widget.setEnabled(not running)
         if running:
             self._poll.start()
@@ -720,6 +725,9 @@ class MainWindow(QtWidgets.QWidget):
             self.registry.bundled = list(dict.fromkeys(self.registry.bundled + sorted(dialog.restored)))
             self.registry.save()
             self._refresh_sides()
+
+    def _open_game_keys(self) -> None:
+        GameKeysDialog(self).exec()
 
     def _open_plugins(self) -> None:
         dialog = PluginDialog(self.plugins, self)
