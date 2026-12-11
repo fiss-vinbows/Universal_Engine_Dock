@@ -84,9 +84,9 @@ SCORE_DIGITS_NAME = "puyo_score_digits.npz"
 SCORE_READ_EVERY = 2
 # 連鎖が終わってから、この秒数まで(か次の組ぷよが出るまで)合計の増加を連鎖の点数に数える
 CHAIN_SCORE_SETTLE_SEC = 1.0
-# 全消しを取った時にゲームが合計に足す点(実測 2026-12-06: 1連鎖 40点で全消し → 2,152点、2連鎖 1,540点で全消し → 3,652点)。
-# 再現の点数には入っていないので、比べる時だけ足す
-ALL_CLEAR_SCORE = 2_112
+# 全消しを取った時にゲームが合計に足す点(実測 2026-12-12: 1連鎖 40点で全消し → 2,140点、2連鎖 360点で全消し → 2,460点)。
+# 再現の点数には入っていないので、比べる時だけ足す。2026-12-06 の実測(2,112点)は次の組ぷよの下キーの点を含んでいた
+ALL_CLEAR_SCORE = 2_100
 # 次の組ぷよが出たら、この秒数後に連鎖の点数を確定する(合計は出現より前に増え、次の組ぷよの下キーの点は出現の 0.3〜0.6 秒後に入る)
 CHAIN_SCORE_SPAWN_GRACE_SEC = 0.15
 # 連鎖が終わった後、ゲームの点数表示で確かめた連鎖の点数をパネルに出しておく秒数(その後は思考の解析に戻る)
@@ -1079,7 +1079,7 @@ class AssistWorker(QtCore.QThread):
         actual = cs.actual
         if final:
             # 段数は、観測・点数表示で数えた段と、連鎖の終わりを最初に見た時の再現の多い方
-            fire = (max(fire[0], cs.steps, cs.replay[0] if cs.replay else 0), actual, False)
+            fire = (max(fire[0], cs.steps, cs.replay_steps), actual, False)
             end = time.perf_counter() + FIRE_RESULT_HOLD_SEC
             if who == "self":
                 self._self_fire_end = end
@@ -1117,6 +1117,8 @@ class AssistWorker(QtCore.QThread):
         if cs.all_clear and score > 0:
             score += ALL_CLEAR_SCORE
             replay += f" + 全消し {ALL_CLEAR_SCORE:,}点"
+        if cs.replay is not None and cs.replay_steps != cs.replay[0]:
+            replay += f"(再現の後の続き {cs.cont_steps}段を足して {cs.replay_steps}連鎖)"
         label = "連鎖の点数" if who == "self" else "相手の連鎖の点数"
         self._log(f"           {label}(ゲームの点数表示): {cs.steps}段 {actual:,}点 / 再現 {replay}"
                   + (f" 差 {score - actual:+,}点" if score > 0 else "") + f"(確定: {why})")
@@ -1147,9 +1149,10 @@ class AssistWorker(QtCore.QThread):
         self._scores["self"].end(self._now or 0.0, (me.chain_steps, me.chain_score))
         self._self_fire = (me.chain_steps, me.chain_score, False) if me.chain_steps > 0 else None
         counted = self._scores["self"].chain
-        if counted is not None and counted.replay is not None and counted.replay[0] > me.chain_steps:
-            # 途中で区切られた連鎖の続きが終わった: 続きの段だけでなく、最初に終わりを見た時の連鎖全体の値を出す
-            self._self_fire = (counted.replay[0], counted.replay[1], False)
+        whole = self._whole_chain(counted)
+        if whole is not None:
+            # 途中で区切られた連鎖の続きが終わった: 続きの段だけでなく、連鎖全体の値を出す
+            self._self_fire = whole
         data = self._last_data
         if data is None:
             return
@@ -1166,19 +1169,37 @@ class AssistWorker(QtCore.QThread):
         self._last_data = shown
         self.draw_data_ready.emit(shown)
 
+    @staticmethod
+    def _whole_chain(counted: ChainCount | None) -> tuple[int, int, bool] | None:
+        """追跡が途中で区切った連鎖の続きが終わった時の、連鎖全体の (連鎖数, 点数, False)。区切っていなければ None。
+        点数は最初の再現と、ここまでに点数表示で数えた点数の多い方(確定する時に点数表示の値に置き換える)。"""
+        if counted is None or counted.replay is None or not counted.cont_steps:
+            return None
+        return (counted.replay_steps, max(counted.replay[1], counted.actual), False)
+
     def _on_enemy_chain(self, en: PlayerTracker, kind: str) -> None:
         """相手の連鎖が始まった・終わった: 撃っている連鎖(点滅から再現した連鎖数・点数)をパネルの相手の欄に出す。
         連鎖中に届く思考の相手の解析は撃つ前の盤面のもので、先の手で撃てる最大(撃っている連鎖とは別)を出してしまう
 。連鎖が終わった後の思考が届いたら解析に戻す(_emit_move)"""
         if kind == "chain_start":
-            exp = en.chain_expected
-            self._enemy_fire = (exp.steps, exp.score, True) if exp is not None else (0, 0, True)
+            pending = self._scores["enemy"].chain
+            # 終わりを見た連鎖の続き(次の組ぷよがまだ出ていない)。自分の盤面と同じく、続きの段だけの再現に戻さない
+            resumed = (self.enemy_score and pending is not None and pending.ended_at is not None
+                       and pending.close_at is None and self._enemy_fire is not None and self._enemy_fire[0] > 0)
+            if resumed:
+                self._enemy_fire = (self._enemy_fire[0], self._enemy_fire[1], True)
+            else:
+                exp = en.chain_expected
+                self._enemy_fire = (exp.steps, exp.score, True) if exp is not None else (0, 0, True)
             if self.enemy_score:
                 self._open_chain_score("相手の発火を検出", "enemy")
         else:
             self._enemy_fire = (en.chain_steps, en.chain_score, False)
             self._enemy_fire_end = time.perf_counter()
             self._scores["enemy"].end(self._now or 0.0, (en.chain_steps, en.chain_score))
+            whole = self._whole_chain(self._scores["enemy"].chain)
+            if whole is not None:
+                self._enemy_fire = whole
         data = self._last_data
         if data is None:
             return

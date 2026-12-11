@@ -178,6 +178,52 @@ class ChainScoreTest(unittest.TestCase):
         self.assertEqual(len(finals), 1, finals)
         self.assertIn("21,260点 / 再現 8連鎖 21,260点 差 +0点", finals[0])
 
+    def test_chain_split_after_the_replay_adds_the_steps(self) -> None:
+        # 2026-12-11: 再現 5連鎖 6,020点(点滅からの復元が外れていた)で連鎖の終わりとみなした後に6段目があり、
+        # ゲームの点数は 11,960点だった。続きの段は再現の後の段なので、6連鎖として出す(5連鎖のままにしない)
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=155)] * 2, 0.0)
+        me.chain_expected = NS(steps=5, score=6_020)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=6_175)] * 2, t)
+        me.chain_steps, me.chain_score = 5, 6_020
+        w._now = t
+        w._on_self_chain_end(me)
+        me.chain_expected = NS(steps=1, score=180)
+        w._on_self_chain_start()  # 6段目を新しい発火と見た
+        t = self._feed([ScoreReading(total=12_115)] * 2, t)
+        me.chain_steps, me.chain_score = 1, 180
+        w._now = t
+        w._on_self_chain_end(me)
+        self.assertEqual(w._self_fire, (6, 11_960, False), "続きの段だけ(1連鎖 180点)か、最初の再現の段数のまま")
+        w._on_self_spawn(me)
+        self._feed([None] * 10, t)
+        self.assertEqual(w._self_fire, (6, 11_960, False))
+        finals = [text for text in self.logs if "連鎖の点数(ゲームの点数表示)" in text]
+        self.assertEqual(len(finals), 1, finals)
+        self.assertIn("続き 1段を足して 6連鎖", finals[0])
+
+    def test_drop_points_after_the_chain_are_not_counted(self) -> None:
+        # 2026-12-12: 連鎖の終わりの後に次の組ぷよの下キーの点(+1)が入り、6連鎖 9,180点を 9,181点と数えた
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=7_603)] * 2, 0.0)
+        me.chain_expected = NS(steps=6, score=9_180)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=16_783)] * 2, t)
+        me.chain_steps, me.chain_score = 6, 9_180
+        w._now = t
+        w._on_self_chain_end(me)
+        t = self._feed([ScoreReading(total=16_784)] * 2, t)
+        w._on_self_spawn(me)
+        self._feed([None] * 10, t)
+        self.assertEqual(w._self_fire, (6, 9_180, False))
+
     def test_spawn_before_chain_end_closes_the_chain(self) -> None:
         # 次の組ぷよの出現と連鎖の終わりが同じ観測で見え、出現を先に受けた。終わりの時刻が無く確定できず、
         # 次の組ぷよの下キーの点(+8)と次の連鎖(6連鎖)まで前の連鎖(1連鎖 40点)に足していた(2026-12-06)

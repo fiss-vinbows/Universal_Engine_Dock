@@ -32,10 +32,27 @@ class ChainCount:
     # 次の組ぷよが出た後に確定する時刻。出現は連鎖が終わった証拠なので、この後に始まる連鎖は続きにしない
     close_at: float | None = None
     all_clear: bool = False  # この連鎖で全消しを取った(ゲームは全消しの点を合計に足す。再現の点数には入っていない)
+    resumed: bool = False  # 終わりを見た後に続きとして数え直している(続きの終わりで cont_steps に段数を足す)
+    cont_steps: int = 0  # 追跡が区切った続きの連鎖で数えた段数の合計
 
     @property
     def actual(self) -> int:
-        return self.now - self.base
+        """連鎖の点数。連鎖の点は10点単位なので、1の位(終わった後に入った次の組ぷよの下キーの点など)は数えない
+        (2026-12-12: 6連鎖 9,180点を 9,181点と数えた)。"""
+        diff = self.now - self.base
+        return diff - diff % 10
+
+    @property
+    def replay_steps(self) -> int:
+        """連鎖全体の段数(再現から)。追跡が連鎖を途中で区切った時、ゲームの点数が最初の再現の点数を超えていれば、
+        続きの段は再現の後の段なので足す(2026-12-11: 再現 5連鎖 6,020点の後に6段目があり、11,960点だった)。
+        超えていなければ続きは再現に入っている段(2026-11-23: 再現 8連鎖 21,260点の8段目を区切った)。"""
+        if self.replay is None:
+            return 0
+        steps, score = self.replay
+        if self.cont_steps and score > 0 and self.actual > score:
+            return steps + self.cont_steps
+        return steps
 
 
 class ChainScoreCounter:
@@ -62,6 +79,7 @@ class ChainScoreCounter:
         その続きとして数える。新しい連鎖は組ぷよを置かないと始まらない。次の組ぷよが出た後(spawned)なら続きにしない。"""
         if self.chain is not None and self.chain.ended_at is not None and self.chain.close_at is None:
             self.chain.ended_at = None
+            self.chain.resumed = True
             return None
         if self.total is None or self.counting:
             return None
@@ -78,6 +96,10 @@ class ChainScoreCounter:
             self.chain.ended_at = t
         if self.chain.replay is None and replay is not None:
             self.chain.replay = replay
+        elif self.chain.resumed and replay is not None:
+            # 続きの連鎖の終わり: 続きで数えた段数を足しておく(replay_steps)
+            self.chain.cont_steps += replay[0]
+            self.chain.resumed = False
 
     def spawned(self, t: float, grace_sec: float) -> None:
         """次の組ぷよが出た: 数えていた連鎖は終わっている。grace_sec 後に確定する(settled が真になる)。
