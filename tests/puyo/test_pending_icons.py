@@ -48,7 +48,7 @@ class PendingIconTest(unittest.TestCase):
     def test_values_follow_puyo_rules(self) -> None:
         self.assertEqual({k: v for k, (_, v) in KINDS.items()},
                          {"small_self": 1, "small_enemy": 1, "large": 6, "rock": 30, "star": 180, "moon": 360, "crown": 720,
-                          "small_block": 1, "block_large": 6})
+                          "small_block": 1, "block_large": 6, "block_rock": 30})
 
 
 def _block_band(icons: list[tuple[str, int]]) -> np.ndarray:
@@ -81,6 +81,15 @@ class BlockIconTest(unittest.TestCase):
         self.assertEqual(r.kinds, ("block_large", "small"))
         self.assertEqual(r.value(), 7)
         self.assertTrue(r.column_has_icon(0))
+
+    def test_rock_blocks(self) -> None:
+        # 赤い玉の入った四角は 30。見本が無かった時は 0 と読み、1つにつき 30個少なくエンジンへ渡していた
+        r = default_reader().read(_block_band([("block_rock", 16), ("block_large", 47), ("small_block", 76), ("small_block", 106)]))
+        self.assertEqual(r.kinds, ("block_rock", "block_large", "small", "small"))
+        self.assertEqual(r.value(), 38)
+        r = default_reader().read(_block_band([("block_rock", 16), ("block_rock", 47), ("small_block", 76)]))
+        self.assertEqual(r.kinds, ("block_rock", "block_rock", "small"))
+        self.assertEqual(r.value(), 61)
 
     def test_empty_blue_band(self) -> None:
         self.assertEqual(default_reader().read(_block_band([])).kinds, ())
