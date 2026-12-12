@@ -1078,17 +1078,20 @@ class AssistWorker(QtCore.QThread):
             fire = (cs.steps, 0, False)  # 段を観測で数えられなかった連鎖も、点数表示で確かめた点数は出す
         actual = cs.actual
         if final:
-            # 段数は、観測・点数表示で数えた段と、連鎖の終わりを最初に見た時の再現の多い方
-            fire = (max(fire[0], cs.steps, cs.replay_steps), actual, False)
+            # 段数は、合計が増えた回数(ゲームが段ごとに足す)。読めていなければ、観測・点数表示で数えた段と再現の多い方
+            # (2026-12-12: 追跡が7連鎖を8段、6連鎖を5段と数えた)
+            steps = cs.score_steps or max(fire[0], cs.steps, cs.replay_steps)
+            fire = (steps, actual, False)
             end = time.perf_counter() + FIRE_RESULT_HOLD_SEC
             if who == "self":
                 self._self_fire_end = end
             else:
                 self._enemy_fire_end = end
-        elif fire[2] and (fire[1] == 0 or cs.live) and actual > 0:
-            # 再現が無い・打ち切った連鎖: 点数表示で数えた「ここまで」の点数を出し、以後も点数表示で更新する
+        elif fire[2] and actual > 0 and (fire[1] == 0 or cs.live or actual > fire[1] or cs.score_steps > fire[0]):
+            # 再現が無い・打ち切った・外れていた(ゲームの点数か段数が再現を超えた)連鎖: 点数表示で数えた「ここまで」の
+            # 点数と段数を出し、以後も点数表示で更新する(2026-12-12: 再現 1連鎖 40点の連鎖が7連鎖だった)
             cs.live = True
-            fire = (max(fire[0], cs.steps), actual, True)
+            fire = (cs.score_steps or max(fire[0], cs.steps), actual, True)
         else:
             return
         if who == "self":
@@ -1120,7 +1123,7 @@ class AssistWorker(QtCore.QThread):
         if cs.replay is not None and cs.replay_steps != cs.replay[0]:
             replay += f"(再現の後の続き {cs.cont_steps}段を足して {cs.replay_steps}連鎖)"
         label = "連鎖の点数" if who == "self" else "相手の連鎖の点数"
-        self._log(f"           {label}(ゲームの点数表示): {cs.steps}段 {actual:,}点 / 再現 {replay}"
+        self._log(f"           {label}(ゲームの点数表示): {cs.score_steps}連鎖 {actual:,}点(段の表示 {cs.steps}回) / 再現 {replay}"
                   + (f" 差 {score - actual:+,}点" if score > 0 else "") + f"(確定: {why})")
         self._show_chain_score(who, cs, final=True)
 
@@ -1129,6 +1132,9 @@ class AssistWorker(QtCore.QThread):
         fire = self._self_fire
         if fire is None or not fire[2]:
             return
+        counted = self._scores["self"].chain
+        if counted is not None and counted.live:
+            return  # 点数表示で数えた点数と段数を出している(観測の段数で上書きしない)
         exp = me.chain_expected
         if exp is not None and me.chain_steps <= exp.steps:
             return  # 再現どおりに進んでいる
@@ -1153,6 +1159,11 @@ class AssistWorker(QtCore.QThread):
         if whole is not None:
             # 途中で区切られた連鎖の続きが終わった: 続きの段だけでなく、連鎖全体の値を出す
             self._self_fire = whole
+        if (counted is not None and counted.score_steps > 0
+                and (counted.live or me.chain_score <= 0 or counted.actual > me.chain_score)):
+            # 再現が無い・外れていた: 点数表示で数えた段数と点数を出す(追跡の段数は数え違えることがある)。
+            # 再現が当たっていて最後の段の点がまだ読めていない時は、再現の値のまま(確定する時に点数表示の値に置き換える)
+            self._self_fire = (counted.score_steps, counted.actual, False)
         data = self._last_data
         if data is None:
             return
@@ -1160,7 +1171,8 @@ class AssistWorker(QtCore.QThread):
         note = data.note
         if (shown_fire is not None and shown_fire[0] > 0 and self._self_fire is not None
                 and (shown_fire[0], shown_fire[1]) != self._self_fire[:2] and shown_fire[1] > 0):
-            after = (f"{me.chain_steps}連鎖 {me.chain_score:,}点" if me.chain_score > 0 else f"{me.chain_steps}連鎖(点数は再現できず)")
+            fixed = self._self_fire
+            after = f"{fixed[0]}連鎖 {fixed[1]:,}点" if fixed[1] > 0 else f"{fixed[0]}連鎖(点数は再現できず)"
             note = f"点数を訂正: {shown_fire[0]}連鎖 {shown_fire[1]:,}点 → {after}"
             self._log(f"           {note}")
         elif note == "連鎖中: 次の手を待機":

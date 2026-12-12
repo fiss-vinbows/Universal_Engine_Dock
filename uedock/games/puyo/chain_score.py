@@ -15,6 +15,8 @@ from .vision.score_reader import ScoreReading
 
 # 合計は2回続けて同じ値を読んだら採用する(数字が切り替わる途中のフレームを読まない)
 SCORE_STABLE_READS = 2
+# 連鎖の1段で入るいちばん小さい点(4個×10点×倍率1)。これ未満の増加(下キーの点)は段に数えない
+MIN_STEP_SCORE = 40
 
 
 @dataclass
@@ -34,6 +36,9 @@ class ChainCount:
     all_clear: bool = False  # この連鎖で全消しを取った(ゲームは全消しの点を合計に足す。再現の点数には入っていない)
     resumed: bool = False  # 終わりを見た後に続きとして数え直している(続きの終わりで cont_steps に段数を足す)
     cont_steps: int = 0  # 追跡が区切った続きの連鎖で数えた段数の合計
+    # 合計が MIN_STEP_SCORE 以上増えた回数。ゲームは連鎖の1段ごとに1回合計を増やすので、これが連鎖数になる
+    # (全消しの点は最後の段と一緒に入る)。過去の試合の 492 連鎖で再現が当たっていた連鎖数とすべて一致した(2026-12-12)
+    score_steps: int = 0
 
     @property
     def actual(self) -> int:
@@ -149,6 +154,8 @@ class ChainScoreCounter:
             return "", self.chain, None
         self.total = reading.total
         if self.chain is not None and reading.total >= self.chain.now:
+            if reading.total - self.chain.now >= MIN_STEP_SCORE:
+                self.chain.score_steps += 1
             self.chain.now = reading.total
             return "total", self.chain, None
         return "", self.chain, None

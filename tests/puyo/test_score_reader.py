@@ -124,7 +124,7 @@ class ChainScoreTest(unittest.TestCase):
         w._on_self_chain_end(me)
         w._on_self_spawn(me)  # 次の組ぷよが出たら確定する
         self.assertEqual(w._self_fire, (2, 360, False))
-        self.assertTrue(any("連鎖の点数(ゲームの点数表示): 2段 360点" in text for text in self.logs), self.logs)
+        self.assertTrue(any("連鎖の点数(ゲームの点数表示): 2連鎖 360点" in text for text in self.logs), self.logs)
         self.assertEqual(self.shown[-1].self_firing, (2, 360, False))
 
     def test_predicted_score_is_replaced_by_the_game_score(self) -> None:
@@ -133,7 +133,9 @@ class ChainScoreTest(unittest.TestCase):
         t = self._feed([ScoreReading(total=2000)] * 2, 0.0)
         w._on_self_chain_start()
         w._self_fire = (14, 107_100, True)  # 再現(外れていた)
-        t = self._feed([ScoreReading(step=(40, 1))] * 2 + [ScoreReading(total=101_990)] * 2, t)
+        # ゲームは段ごとに合計を増やす(14段)
+        totals = [2000 + 40] + [2000 + 40 + (101_990 - 2040) * k // 13 for k in range(1, 14)]
+        t = self._feed([ScoreReading(step=(40, 1))] * 2 + [ScoreReading(total=v) for v in totals for _ in range(2)], t)
         self.assertEqual(w._self_fire, (14, 107_100, True), "再現できている間は再現の値を出す")
         me.chain_steps, me.chain_score = 14, 107_100
         w._now = t
@@ -160,7 +162,8 @@ class ChainScoreTest(unittest.TestCase):
         t = self._feed([ScoreReading(total=231)] * 2, 0.0)
         me.chain_expected = NS(steps=8, score=21_260)
         w._on_self_chain_start()
-        t = self._feed([ScoreReading(total=2_511)] * 2 + [ScoreReading(total=15_091)] * 2, t)
+        # 実機と同じく段ごとに合計が増える(7段目まで)
+        t = self._feed([ScoreReading(total=v) for v in (271, 591, 1_231, 2_511, 5_071, 9_971, 15_091) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 8, 21_260
         w._now = t
         w._on_self_chain_end(me)  # 追跡が早めに終わりとみなした
@@ -176,7 +179,7 @@ class ChainScoreTest(unittest.TestCase):
         self.assertEqual(w._self_fire, (8, 21_260, False))
         finals = [text for text in self.logs if "連鎖の点数(ゲームの点数表示)" in text]
         self.assertEqual(len(finals), 1, finals)
-        self.assertIn("21,260点 / 再現 8連鎖 21,260点 差 +0点", finals[0])
+        self.assertIn("8連鎖 21,260点(段の表示 0回) / 再現 8連鎖 21,260点 差 +0点", finals[0])
 
     def test_chain_split_after_the_replay_adds_the_steps(self) -> None:
         # 2026-12-11: 再現 5連鎖 6,020点(点滅からの復元が外れていた)で連鎖の終わりとみなした後に6段目があり、
@@ -188,7 +191,7 @@ class ChainScoreTest(unittest.TestCase):
         t = self._feed([ScoreReading(total=155)] * 2, 0.0)
         me.chain_expected = NS(steps=5, score=6_020)
         w._on_self_chain_start()
-        t = self._feed([ScoreReading(total=6_175)] * 2, t)
+        t = self._feed([ScoreReading(total=v) for v in (195, 695, 1_595, 2_875, 6_175) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 5, 6_020
         w._now = t
         w._on_self_chain_end(me)
@@ -215,7 +218,7 @@ class ChainScoreTest(unittest.TestCase):
         t = self._feed([ScoreReading(total=7_603)] * 2, 0.0)
         me.chain_expected = NS(steps=6, score=9_180)
         w._on_self_chain_start()
-        t = self._feed([ScoreReading(total=16_783)] * 2, t)
+        t = self._feed([ScoreReading(total=v) for v in (7_643, 7_963, 9_103, 10_383, 12_943, 16_783) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 6, 9_180
         w._now = t
         w._on_self_chain_end(me)
@@ -223,6 +226,65 @@ class ChainScoreTest(unittest.TestCase):
         w._on_self_spawn(me)
         self._feed([None] * 10, t)
         self.assertEqual(w._self_fire, (6, 9_180, False))
+
+    def test_chain_count_comes_from_the_score_increases(self) -> None:
+        # 2026-12-12: 追跡が7連鎖を8段と数え、点滅からの再現も 6連鎖 8,680点と外れていた。
+        # ゲームは段ごとに合計を増やすので、増えた回数(7回)を連鎖数として出す
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=10_216)] * 2, 0.0)
+        me.chain_expected = NS(steps=6, score=8_680)
+        w._on_self_chain_start()
+        totals = (10_256, 10_576, 11_216, 12_496, 15_056, 18_896, 24_016)
+        t = self._feed([ScoreReading(total=v) for v in totals for _ in range(2)], t)
+        me.chain_steps, me.chain_score = 8, 0
+        w._now = t
+        w._on_self_chain_end(me)
+        w._on_self_spawn(me)
+        self._feed([None] * 10, t)
+        self.assertEqual(w._self_fire, (7, 13_800, False))
+
+    def test_wrong_replay_switches_to_the_game_score_during_the_chain(self) -> None:
+        # 2026-12-12 4戦目: 上の方から撃った7連鎖を「再現 1連鎖 40点」と復元し、連鎖中ずっと 1連鎖 40点、
+        # 終わりに「5連鎖(点数は再現できず)」と出していた。ゲームの点数が再現を超えたら点数表示の値に切り替える
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=337)] * 2, 0.0)
+        me.chain_expected = NS(steps=1, score=40)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=v) for v in (377, 697, 1_337) for _ in range(2)], t)
+        self.assertEqual(w._self_fire, (3, 1_000, True), "外れた再現(1連鎖 40点)を出し続けている")
+        me.chain_steps = 2
+        w._on_self_chain_step(me)  # 観測の段数で上書きしない
+        self.assertEqual(w._self_fire, (3, 1_000, True))
+        t = self._feed([ScoreReading(total=v) for v in (3_437, 10_437, 16_377, 22_877) for _ in range(2)], t)
+        me.chain_steps, me.chain_score = 5, 0
+        w._now = t
+        w._on_self_chain_end(me)
+        self.assertEqual(w._self_fire, (7, 22_540, False), "連鎖の終わりに追跡の段数(5連鎖)を出している")
+        w._on_self_spawn(me)
+        self._feed([None] * 10, t)
+        self.assertEqual(w._self_fire, (7, 22_540, False))
+
+    def test_correct_replay_is_kept_until_the_last_score(self) -> None:
+        # 再現が当たっていて、連鎖の終わりの時に最後の段の点がまだ読めていない: 再現の値のまま出す
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=1_000)] * 2, 0.0)
+        me.chain_expected = NS(steps=3, score=1_000)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=v) for v in (1_040, 1_360) for _ in range(2)], t)
+        self.assertEqual(w._self_fire, (3, 1_000, True))
+        me.chain_steps, me.chain_score = 3, 1_000
+        w._now = t
+        w._on_self_chain_end(me)
+        self.assertEqual(w._self_fire, (3, 1_000, False))
 
     def test_spawn_before_chain_end_closes_the_chain(self) -> None:
         # 次の組ぷよの出現と連鎖の終わりが同じ観測で見え、出現を先に受けた。終わりの時刻が無く確定できず、
@@ -248,15 +310,15 @@ class ChainScoreTest(unittest.TestCase):
         w._now = t
         w._on_self_chain_start()  # 置いた組ぷよで新しい連鎖
         self.assertEqual(w._self_fire, (6, 8_740, True), "前の連鎖の続きにしている")
-        t = self._feed([ScoreReading(total=8_938)] * 2, t)
+        t = self._feed([ScoreReading(total=198 + v) for v in (40, 360, 1_000, 2_280, 4_840, 8_740) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 6, 8_740
         w._now = t
         w._on_self_chain_end(me)
         w._on_self_spawn(me)
         finals = [text for text in self.logs if "連鎖の点数(ゲームの点数表示)" in text]
         self.assertEqual(len(finals), 2, finals)
-        self.assertIn("0段 40点 / 再現 1連鎖 40点 差 +0点", finals[0])
-        self.assertIn("0段 8,740点 / 再現 6連鎖 8,740点 差 +0点", finals[1])
+        self.assertIn("1連鎖 40点(段の表示 0回) / 再現 1連鎖 40点 差 +0点", finals[0])
+        self.assertIn("6連鎖 8,740点(段の表示 0回) / 再現 6連鎖 8,740点 差 +0点", finals[1])
 
     def test_all_clear_score_is_added_to_the_replay(self) -> None:
         # 全消しを取った連鎖は、ゲームが全消しの点を合計に足す。再現には入っていないので、比べる時に足す
@@ -305,7 +367,7 @@ class ChainScoreTest(unittest.TestCase):
 
         self._feed([None] * int(CHAIN_SCORE_SETTLE_SEC / 0.02 + 2), t, who="enemy")
         self.assertEqual(w._enemy_fire, (2, 360, False))
-        self.assertTrue(any("相手の連鎖の点数(ゲームの点数表示): 2段 360点" in text for text in self.logs), self.logs)
+        self.assertTrue(any("相手の連鎖の点数(ゲームの点数表示): 2連鎖 360点" in text for text in self.logs), self.logs)
         self.assertEqual(self.shown[-1].enemy_firing, (2, 360, False))
 
 
