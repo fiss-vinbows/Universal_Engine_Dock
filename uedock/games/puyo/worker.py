@@ -77,6 +77,12 @@ FLASH_EVIDENCE_FRAMES = 6
 CHAIN_EVIDENCE_INTERVAL_SECONDS = 0.5
 CHAIN_EVIDENCE_FRAMES = 12
 CHAIN_EVIDENCE_LIMIT = 10
+# 異種戦(相手がテトリス)の REN ゲージを読むための見本集め。自分への予告が増えた時に、その前 4 秒と後 1.5 秒の画面を
+# この間隔で保存する(ゲージがたまる途中・送られる瞬間・送られた後)。ログを出している時だけ、1回の支援モードでこの回数まで
+REN_EVIDENCE_INTERVAL_SECONDS = 0.25
+REN_EVIDENCE_BEFORE_FRAMES = 16
+REN_EVIDENCE_AFTER_SECONDS = 1.5
+REN_EVIDENCE_LIMIT = 30
 # ゲームの点数表示(盤面の下の8桁)を読む。
 # 数字の見本(ゲームの画面から作るので公開しない)。tools/make_puyo_score_digits.py で作る。無ければ読まない
 SCORE_DIGITS_NAME = "puyo_score_digits.npz"
@@ -456,6 +462,13 @@ class AssistWorker(QtCore.QThread):
         self._chain_frames: deque[tuple[float, np.ndarray]] = deque(maxlen=CHAIN_EVIDENCE_FRAMES)
         self._chain_evidence_saved = 0
         self._chain_saver = ImageSaver(maxsize=CHAIN_EVIDENCE_FRAMES * 2)
+        # REN ゲージの見本集め(異種戦で相手がテトリスの時だけ)。保存先は支援モードごとに別のフォルダ
+        self._ren_frames: deque[tuple[float, np.ndarray]] = deque(maxlen=REN_EVIDENCE_BEFORE_FRAMES)
+        self._ren_last_pending = 0
+        self._ren_saved = 0
+        self._ren_after: tuple[float, str] | None = None  # (保存を続ける時刻, ファイル名の頭)
+        self._ren_dir = app_root() / f"debug_frames_ren_{datetime.now():%Y%m%d_%H%M%S}"
+        self._ren_saver = ImageSaver(maxsize=REN_EVIDENCE_BEFORE_FRAMES * 3)
 
     # ---- プラグインが継承して足す処理(既定は何もしない) ----
     # 提案を固定する(一度出した手を手番の途中で変えない)拡張は、このクラスを継承して次を上書きする(uedock/extension.py の create_worker で作る)。
@@ -505,6 +518,7 @@ class AssistWorker(QtCore.QThread):
 
     def _reset_game(self, t: float = 0.0) -> None:
         self._game_start_t = t
+        self._ren_last_pending = 0
         self._first_spawn_t = None
         for counter in self._scores.values():
             counter.reset()
@@ -602,6 +616,7 @@ class AssistWorker(QtCore.QThread):
             self._think_worker.stop()
         self._saver.stop()
         self._chain_saver.stop()
+        self._ren_saver.stop()
 
     def run(self) -> None:  # noqa: D102
         self._think_worker = ThinkWorker()
@@ -656,6 +671,37 @@ class AssistWorker(QtCore.QThread):
                 names.append(path.name)
         self._log(f"[{t:7.2f}s] 再現を捨てた場面の画面を保存: {', '.join(names)}")
 
+    def _collects_ren(self) -> bool:
+        """REN ゲージの見本を集めるか(異種戦で相手がテトリス、ログを出している時)。"""
+        return self.mixed_opponent == "tetris" and self.debug_log_path is not None
+
+    def _remember_ren_frame(self, t: float, frame: np.ndarray) -> None:
+        """REN_EVIDENCE_INTERVAL_SECONDS ごとに画面を覚える。予告が増えた後の間は、覚えた画面をそのまま保存する。"""
+        if not self._collects_ren():
+            return
+        if self._ren_frames and t - self._ren_frames[-1][0] < REN_EVIDENCE_INTERVAL_SECONDS:
+            return
+        self._ren_frames.append((t, frame))
+        if self._ren_after is not None:
+            until, head = self._ren_after
+            if t > until:
+                self._ren_after = None
+            else:
+                self._ren_saver.save(self._ren_dir / f"{head}_after_{t:07.2f}s.png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+
+    def _save_ren_evidence(self, t: float, pending: int) -> None:
+        """自分への予告が増えた(相手のテトリスが攻撃を送った): 覚えていた前の画面を保存し、後の画面も少しの間保存する。"""
+        prev, self._ren_last_pending = self._ren_last_pending, pending
+        if not self._collects_ren() or pending <= prev or self._ren_saved >= REN_EVIDENCE_LIMIT:
+            return
+        self._ren_saved += 1
+        head = f"ren{self._ren_saved:02d}_{t:07.2f}s_pending{prev}to{pending}"
+        for ft, f in self._ren_frames:
+            self._ren_saver.save(self._ren_dir / f"{head}_before_{ft:07.2f}s.png", f, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        self._ren_after = (t + REN_EVIDENCE_AFTER_SECONDS, head)
+        self._log(f"[{t:7.2f}s] 予告が {prev} → {pending} に増えた: REN ゲージの見本に画面を保存"
+                  f"({len(self._ren_frames)}枚と、この後 {REN_EVIDENCE_AFTER_SECONDS}秒。{self._ren_dir.name}/{head}_*)")
+
     def _loop(self, capture: PrefetchCapture) -> None:
         region = self.calibration.capture_region()
         origin = (region.left, region.top)
@@ -690,6 +736,7 @@ class AssistWorker(QtCore.QThread):
             self._now = t
             self._recent_frames.append((t, frame_bgr))
             self._remember_chain_frame(t, frame_bgr)
+            self._remember_ren_frame(t, frame_bgr)
 
             snaps: dict[str, Snapshot] = {}
             banner_all_clear: list[str] = []
@@ -773,6 +820,7 @@ class AssistWorker(QtCore.QThread):
                         self._refresh_precompute_for_fixed()
                     if who == "self" and ev.kind == "pending":
                         self._release_carry_if_pending_cleared(t, tr)
+                        self._save_ren_evidence(t, tr.pending_garbage)
                     if who == "self" and ev.kind == "pending" and tr.pending_garbage - self._pending_at_think >= RETHINK_PENDING_INCREASE:
                         rethink = "予告おじゃまが増加"
                 # 診断: 手番が進んでいるのに取り込めない状態が続いている場合、原因の手がかりと
