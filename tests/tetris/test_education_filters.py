@@ -149,10 +149,11 @@ class TestPanelRules(unittest.TestCase):
         self.assertTrue(window.priority_btn.isVisible())
 
     def test_soft_drop_has_its_own_repeat_delay(self) -> None:
-        from uedock.games.tetris.education.window import RepeatTracker
+        from uedock.games.tetris.education.window import RepeatTracker, SpeedDialog
 
         window = self.window
-        window.soft_delay_spin.setValue(300)
+        dialog = SpeedDialog(window.repeat, window._set_repeat, window)
+        dialog.spins["soft_delay_ms"].setValue(300)
         self.assertEqual(keybindings.load_repeat()["soft_delay_ms"], 300)
         moves = []
         tracker = RepeatTracker()

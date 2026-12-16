@@ -55,6 +55,7 @@ SCREENSHOT_DIR = app_root() / "screenshots"
 CANDIDATE_WIDTH = 170  # 候補欄の幅(テンプレ名と難度が1行に収まるように)
 
 CELL = 28  # 1マスの描画サイズ(px)
+REC_MIN_HEIGHT = 144  # 推奨手の説明の高さ(手順の長さでウィンドウが伸び縮みしないように先に取っておく)
 GHOST_ALPHA = 70
 GUIDE_ALPHA = 56  # テンプレの図・パフェの手順の薄い表示(ブラウザー版と同じ濃さ 0.22)
 # 押しっぱなしで連続入力する操作(方向キー・十字キー)。
@@ -330,6 +331,7 @@ class PracticeWindow(QtWidgets.QWidget):
         self, seed: int | None = None, parent: QtWidgets.QWidget | None = None, advisor: Advisor | None = None
     ) -> None:
         super().__init__(parent, QtCore.Qt.WindowType.Window)
+        self._placed = False  # 最初に表示したときだけ位置を画面内へ直す
         self.setWindowTitle("テトリスのシミュレーター")  # 旧名「教育モード(練習)」
         self.bindings = keybindings.load_bindings()
         self.state = GameState.new(seed) if seed is not None else GameState.new(0).reset_new_sequence()
@@ -386,6 +388,7 @@ class PracticeWindow(QtWidgets.QWidget):
         self.rec_label = QtWidgets.QLabel()
         self.rec_label.setWordWrap(True)
         self.rec_label.setFixedWidth(4 * CELL + 40)
+        self.rec_label.setMinimumHeight(REC_MIN_HEIGHT)
         self.rec_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
         # トグル: 提示(推奨配置・手順・候補欄)の表示/非表示、
         # テンプレ優先/AI優先。ホットキー・コントローラーにも割り当てられる。
@@ -393,11 +396,12 @@ class PracticeWindow(QtWidgets.QWidget):
         self.priority_btn = ToggleSwitch("優先", "テンプレ", "AI")
         self.hints_btn.clicked.connect(lambda _c=False: self.perform("toggle_hints"))
         self.priority_btn.clicked.connect(lambda _c=False: self.perform("toggle_priority"))
+        # NEXTの下に縦に積むとウィンドウが1080pの画面からはみ出すので、トグルは盤面の下に横一列で置く
+        toggles = QtWidgets.QHBoxLayout()
+        for toggle in (self.hints_btn, self.priority_btn, self.show_rec_check, self.show_steps_check):
+            toggles.addWidget(toggle)
+        toggles.addStretch(1)
         next_box.addSpacing(8)
-        next_box.addWidget(self.hints_btn)
-        next_box.addWidget(self.priority_btn)
-        next_box.addWidget(self.show_rec_check)
-        next_box.addWidget(self.show_steps_check)
         next_box.addWidget(self.rec_label)
         next_box.addStretch(1)
 
@@ -449,46 +453,11 @@ class PracticeWindow(QtWidgets.QWidget):
             btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
             tools.addWidget(btn)
         tools.addStretch(1)
-        # 押しっぱなしの連続入力の設定(キーボード・コントローラー共通、保存される)
-        repeat = keybindings.load_repeat()
-        self.delay_spin = QtWidgets.QSpinBox()
-        self.delay_spin.setRange(*keybindings.REPEAT_LIMITS["delay_ms"])
-        self.delay_spin.setValue(repeat["delay_ms"])
-        self.interval_spin = QtWidgets.QSpinBox()
-        self.interval_spin.setRange(*keybindings.REPEAT_LIMITS["interval_ms"])
-        self.interval_spin.setValue(repeat["interval_ms"])
-        self.soft_delay_spin = QtWidgets.QSpinBox()
-        self.soft_delay_spin.setRange(*keybindings.REPEAT_LIMITS["soft_delay_ms"])
-        self.soft_delay_spin.setValue(repeat["soft_delay_ms"])
-        self.soft_spin = QtWidgets.QSpinBox()
-        self.soft_spin.setRange(*keybindings.REPEAT_LIMITS["soft_interval_ms"])
-        self.soft_spin.setValue(repeat["soft_interval_ms"])
-        for spin, tip in (
-            (self.delay_spin, "左右移動: 押しっぱなしで連続入力が始まるまでの時間"),
-            (self.interval_spin, "左右移動: 連続入力の間隔(0にすると壁まで一気に動く)"),
-            (self.soft_delay_spin, "ソフトドロップ: 押しっぱなしで降り続けるまでの時間"),
-            (self.soft_spin, "ソフトドロップ: 押しっぱなしで降りる間隔(0にすると床まで一気に落ちる。固定はしない)"),
-        ):
-            spin.setSuffix(" ms")
-            spin.setToolTip(tip)
-            spin.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
-            spin.valueChanged.connect(self._on_repeat_changed)
-        # 左右移動とソフトドロップ(下移動)の設定を別の行に
-        repeat_row = QtWidgets.QVBoxLayout()
-        for title, delay, interval in (
-            ("左右移動", self.delay_spin, self.interval_spin),
-            ("ソフトドロップ", self.soft_delay_spin, self.soft_spin),
-        ):
-            row = QtWidgets.QHBoxLayout()
-            label = QtWidgets.QLabel(title)
-            label.setFixedWidth(90)
-            row.addWidget(label)
-            row.addWidget(QtWidgets.QLabel("リピート開始"))
-            row.addWidget(delay)
-            row.addWidget(QtWidgets.QLabel("間隔"))
-            row.addWidget(interval)
-            row.addStretch(1)
-            repeat_row.addLayout(row)
+        # 押しっぱなしの連続入力の設定は別の画面で変える(この画面の縦幅を抑える)
+        self.speed_btn = QtWidgets.QPushButton("速度の設定")
+        self.speed_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.speed_btn.clicked.connect(self._open_speed_dialog)
+        tools.addWidget(self.speed_btn)
         # キーボードの割り当ても画面で変更できるようにする
         self.keys_btn = QtWidgets.QPushButton("キーボードの割り当て")
         self.keys_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
@@ -499,8 +468,8 @@ class PracticeWindow(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.status)
         layout.addLayout(center)
+        layout.addLayout(toggles)
         layout.addLayout(tools)
-        layout.addLayout(repeat_row)
         layout.addLayout(buttons)
         self.notice = QtWidgets.QLabel()  # 画像の保存結果・編集の適用結果などの通知
         self.notice.setWordWrap(True)
@@ -810,14 +779,13 @@ class PracticeWindow(QtWidgets.QWidget):
         self.refresh()
         self.setFocus()
 
-    def _on_repeat_changed(self) -> None:
-        self.repeat = {
-            "delay_ms": self.delay_spin.value(),
-            "interval_ms": self.interval_spin.value(),
-            "soft_delay_ms": self.soft_delay_spin.value(),
-            "soft_interval_ms": self.soft_spin.value(),
-        }
-        keybindings.save_repeat(self.repeat)
+    def _open_speed_dialog(self) -> None:
+        SpeedDialog(self.repeat, self._set_repeat, self).exec()
+        self._after_dialog()
+
+    def _set_repeat(self, repeat: dict[str, int]) -> None:
+        self.repeat = repeat
+        keybindings.save_repeat(repeat)
 
     def _key_action(self, event: QtGui.QKeyEvent) -> str | None:
         name = keybindings.key_event_name(event)
@@ -878,10 +846,25 @@ class PracticeWindow(QtWidgets.QWidget):
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
+        if not self._placed:
+            self._placed = True
+            # 枠(タイトルバー)の大きさは表示した後に決まるので、次のイベント処理で位置を直す
+            QtCore.QTimer.singleShot(0, self._keep_on_screen)
         if not self.pad_timer.isActive():
             self.advisor._turn_key = None  # 止めていた計算を今の局面でやり直す
             self.pad_timer.start(PAD_POLL_MS)
             self.refresh()
+
+    def _keep_on_screen(self) -> None:
+        """OSが決めた最初の位置で画面の下や右にはみ出すときは、作業領域の内側へずらす。"""
+        screen = self.screen()
+        if screen is None or self.isMaximized():
+            return
+        area, frame = screen.availableGeometry(), self.frameGeometry()
+        x = max(area.left(), min(frame.left(), area.right() + 1 - frame.width()))
+        y = max(area.top(), min(frame.top(), area.bottom() + 1 - frame.height()))
+        if (x, y) != (frame.left(), frame.top()):
+            self.move(x, y)
 
     def _on_tick(self) -> None:
         self._update_recommendation()
@@ -983,6 +966,47 @@ class PracticeWindow(QtWidgets.QWidget):
             "(割り当ては「キーボードの割り当て」ボタンで変更できます)"
         )
         self.undo_btn.setEnabled(bool(state.history))
+
+
+class SpeedDialog(QtWidgets.QDialog):
+    """押しっぱなしの連続入力の速さ(キーボード・コントローラー共通)。変えた値はすぐ反映して保存する。"""
+
+    def __init__(self, repeat: dict[str, int], apply, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("速度の設定")
+        self._apply = apply
+        self.spins: dict[str, QtWidgets.QSpinBox] = {}
+        grid = QtWidgets.QGridLayout()
+        for col, text in enumerate(("リピート開始", "間隔"), 1):
+            grid.addWidget(QtWidgets.QLabel(text), 0, col)
+        for row, (title, items) in enumerate((
+            ("左右移動", (
+                ("delay_ms", "左右移動: 押しっぱなしで連続入力が始まるまでの時間"),
+                ("interval_ms", "左右移動: 連続入力の間隔(0にすると壁まで一気に動く)"),
+            )),
+            ("ソフトドロップ", (
+                ("soft_delay_ms", "ソフトドロップ: 押しっぱなしで降り続けるまでの時間"),
+                ("soft_interval_ms", "ソフトドロップ: 押しっぱなしで降りる間隔(0にすると床まで一気に落ちる。固定はしない)"),
+            )),
+        ), 1):
+            grid.addWidget(QtWidgets.QLabel(title), row, 0)
+            for col, (key, tip) in enumerate(items, 1):
+                spin = QtWidgets.QSpinBox()
+                spin.setRange(*keybindings.REPEAT_LIMITS[key])
+                spin.setValue(repeat[key])
+                spin.setSuffix(" ms")
+                spin.setToolTip(tip)
+                spin.valueChanged.connect(lambda _v: self._on_changed())
+                grid.addWidget(spin, row, col)
+                self.spins[key] = spin
+        close_btn = QtWidgets.QPushButton("閉じる")
+        close_btn.clicked.connect(self.accept)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(grid)
+        layout.addWidget(close_btn, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
+
+    def _on_changed(self) -> None:
+        self._apply({key: spin.value() for key, spin in self.spins.items()})
 
 
 class KeyMappingDialog(QtWidgets.QDialog):

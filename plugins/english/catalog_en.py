@@ -401,6 +401,7 @@ ENTRIES: dict[str, str] = {
     '候補手の切り替え': 'Switch candidates',
     'なし': 'None',
     'キーボードの割り当て': 'Keyboard bindings',
+    '速度の設定': 'Speed settings',
     '設定': 'Set',
     '「設定」を押してから、割り当てたいキーを押してください。': 'Press "Set", then press the key you want to assign.',
     '初期値に戻す': 'Restore defaults',
