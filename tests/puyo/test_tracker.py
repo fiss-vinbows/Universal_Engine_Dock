@@ -1669,6 +1669,33 @@ class HiddenRowChainTest(unittest.TestCase):
         self.assertEqual(tr.chain_expected.steps, 2)  # 読めないマスを補わないと3連鎖
         self.assertEqual(simulate_chain(seen).steps, 3)
 
+    def test_flash_board_uses_hidden_row_of_expected(self) -> None:
+        # 2026-12-14: 13段目にはみ出した黄を置いた次の手で、取り込みを待たずに発火した(記憶の13段目は空)。
+        # 先読みの期待盤面にある13段目の黄を補って再現する(補わないと段数・点数が外れる)
+        from uedock.games.puyo.engine.chain_sim import _groups
+
+        base = grid(list(reversed(["RR....", "YBY.GG", "RBB.YB", "GRRBGB", "RYYYGB", "RRBRBR", "GYRGRY", "GBBRBB", "GRGRYB", "RBYGYG", "RBBYBY", "GGGBBY"])))
+        base[0][1] = Y  # 13段目の黄(記憶には無い)
+        f = Feeder()
+        f.begin(base, (B, Y), (Y, G), (R, B))
+        tr = f.tracker
+        tr._hidden = [E] * COLS
+        tr.set_expected([row[:] for row in base])
+        placed = [row[:] for row in base]
+        placed[1][2], placed[3][3] = Y, B
+        seen = [row[:] for row in placed]
+        seen[0] = [E] * COLS
+        seen[1][2] = E
+        popped = [row[:] for row in seen]
+        for g in _groups(seen):
+            for r, c in g:
+                popped[r][c] = E
+        f.feed(seen, (Y, G), (R, B), frames=3)
+        f.feed(settle_cells(popped), (Y, G), (R, B), frames=1)
+        self.assertIn("chain_start", f.kinds())
+        self.assertEqual(tr.chain_before, placed)
+        self.assertEqual(tr.chain_expected.steps, 2)
+
     def test_hidden_row_after_chain_follows_replay(self) -> None:
         # 1列目の一番下の1個だけが消えると、13段目の赤は12段目に落ちて見える。記憶の13段目に赤を残すと2個に増える
         from uedock.games.puyo.engine.chain_sim import simulate_chain

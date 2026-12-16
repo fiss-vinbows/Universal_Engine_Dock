@@ -633,7 +633,7 @@ class PlayerTracker:
                     continue  # B は A の部分集合でない
                 missing = [(r, c) for r in range(ROWS) for c in range(COLS) if board[r][c] != EMPTY and settled[r][c] == EMPTY]
                 # 4連結は読めないマス(13段目)を補った盤面で探す。引き金のぷよが13段目にあると、見える盤面には4連結が無い
-                groups = poppable_cells(self._restore_invisible(board))
+                groups = poppable_cells(self._restore_invisible(self._with_expected_hidden(board)))
                 if not groups:
                     continue
                 # 消えたマスは「4連結の組」「その隣のおじゃま」「消えた組の上に乗っていて浮いた(settle_cells が
@@ -656,7 +656,7 @@ class PlayerTracker:
                 self.chain_bonus = self.all_clear
                 self.all_clear = False
                 # 読めないマス(13段目・出現位置)のぷよを補う
-                self.chain_before = self._restore_invisible(board)
+                self.chain_before = self._restore_invisible(self._with_expected_hidden(board))
                 self.chain_before_source = "flash_frame"
                 self.chain_observed = None
                 self.chain_expected = simulate_chain(self.chain_before)
@@ -1358,6 +1358,26 @@ class PlayerTracker:
         out = [row[:] for row in board]
         for c in cols:
             out[0][c] = self._hidden[c]
+        return out
+
+    def _with_expected_hidden(self, board: list[list[str]]) -> list[list[str]]:
+        """先読みの期待盤面(エンジンが置いた後の盤面。13段目を含む)の13段目を、記憶に無い列へ重ねた写し(記憶は変えない)。
+        12段目が期待盤面と同じ色で埋まっている列だけに重ねる。
+        2026-12-14 の実機: 13段目に半分はみ出した組ぷよ(黄)を置いた次の手で、取り込みを待たずに発火した。13段目の黄が
+        記憶に入らないまま点滅から盤面を作り直し、再現は 7連鎖 14,040点、ゲームは最後の段で黄が1個多く 15,420点だった
+        (幽霊連鎖)。"""
+        exp = self._expected
+        if exp is None:
+            return board
+        cols = [
+            c for c in range(COLS)
+            if board[0][c] == EMPTY and exp[0][c] != EMPTY and board[1][c] != EMPTY and board[1][c] == exp[1][c]
+        ]
+        if not cols:
+            return board
+        out = [row[:] for row in board]
+        for c in cols:
+            out[0][c] = exp[0][c]
         return out
 
     def _restore_invisible(self, board: list[list[str]]) -> list[list[str]]:
