@@ -191,10 +191,39 @@ class TestBadgePlacement(unittest.TestCase):
         self.assertGreater(info.height(), height)
         self.assertEqual(info.y() + info.height(), bottom, "下端が動いた")
         self.assertNotIn("…", info.text())
-        self.assertIn(text, "".join(info.text().split("\n")), "文言が全部出ていない")
+        # 「 / 」の所で折り返した時は区切りを消すので、区切りを除いて比べる
+        self.assertIn(text.replace(" / ", ""), "".join(info.text().split("\n")), "文言が全部出ていない")
+        self.assertIn("合計 221手", info.text().split("\n"), "「 / 」の所で行が分かれていない")
         grown = info.height()
         info.set_slot("moves", "短い")
         self.assertEqual(info.height(), grown, "支援モードの間に縮んだ(行の位置が動く)")
+
+    def test_offset_dodge_aim_is_colored(self) -> None:
+        # 相殺外しの読み筋の間だけ、狙いの欄(2行とも)をだいだい色にする。他の狙いは白のまま
+        from uedock.games.tetris import worker as app
+
+        info = app.InfoPanel("支援モード中")
+        self.addCleanup(info.close)
+        aim = "狙い: 相殺外し(予告2行を受ける)\nTSD(1手後に撃つ)"
+        info.set_slot("aim", aim)
+        # パネルの幅で折り返すので、色の付いた行をつなげて狙いの文言全部になるかを見る
+        dodge = "".join(line for line, color in info.rows() if line and color == app.PANEL_DODGE_COLOR)
+        self.assertEqual(dodge, aim.replace("\n", ""))
+        info.set_slot("aim", "狙い: TSD(1手後)")
+        self.assertFalse([line for line, color in info.rows() if line and color == app.PANEL_DODGE_COLOR])
+
+    def test_offset_dodge_aim_stays_for_some_pieces(self) -> None:
+        # 相殺外しの狙いは、読み筋が変わっても3手のあいだ残し、その後は今の狙いに戻す
+        from uedock.games.tetris import worker as app
+
+        hold = app.DodgeAimHold(3)
+        dodge = "相殺外し(予告2行を受ける)\nTSD(1手後に撃つ)"
+        self.assertEqual(hold.show("TSD(この手)", 10), "TSD(この手)")
+        self.assertEqual(hold.show(dodge, 10), dodge)
+        self.assertEqual(hold.show("TSD(この手)", 10), dodge, "同じ手のうちに消えた")
+        self.assertEqual(hold.show(None, 12), dodge)
+        self.assertEqual(hold.show("テトリス(1手後)", 13), "テトリス(1手後)")
+        self.assertEqual(hold.show("テトリス(1手後)", 12), "テトリス(1手後)", "期限が切れた後も残った")
 
     def test_without_game_window_top_right(self) -> None:
         from uedock.games.tetris import worker as app

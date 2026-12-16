@@ -75,6 +75,9 @@ PLAN_TRIGGER_RADIUS_RATIO = 0.17
 # この個数以上なら有利(青)、以下なら不利(赤)、間は互角(白)。1段=6個なので2段ぶんを目安にする
 
 PANEL_FONT_PX = 14
+# 【2026-12-13・ユーザー「ぷよの情報パネルもメイリオUIにして」】テトリスの情報パネルと同じく、線の太いメイリオ UI にする
+# (Yu Gothic UI は録画で縮められるとかすれた)。無い環境では次の候補を使う
+PANEL_FONT_FAMILIES = ["Meiryo UI", "Meiryo", "Yu Gothic UI"]
 PANEL_PADDING = 6
 PANEL_ALPHA = 170
 PANEL_MIN_WIDTH = 120  # 盤面の左に余裕が無くてもこれ以上には縮めない(論理px)
@@ -336,6 +339,7 @@ def render_perf(painter: QtGui.QPainter, layout: OverlayLayout, text: str) -> No
     painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
     geom = layout.self_geometry
     font = painter.font()
+    font.setFamilies(PANEL_FONT_FAMILIES)
     font.setPixelSize(PANEL_FONT_PX)
     font.setBold(True)
     painter.setFont(font)
@@ -400,6 +404,7 @@ def render_overlay(painter: QtGui.QPainter, layout: OverlayLayout, data: Overlay
     # 情報パネル: 自分の盤面の左枠外に、下端を盤面の下端に揃えて置く。
     # 盤面の左の余白に収まるよう、長い行は折り返す
     font = painter.font()
+    font.setFamilies(PANEL_FONT_FAMILIES)
     font.setPixelSize(PANEL_FONT_PX)
     font.setBold(True)
     painter.setFont(font)

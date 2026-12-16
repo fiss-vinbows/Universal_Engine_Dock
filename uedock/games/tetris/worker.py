@@ -1802,8 +1802,15 @@ STOP_BUTTON_STYLE = "QPushButton { color: white; background: #111; font-weight: 
 # 盤面の下端に揃えて置き、半透明の黒の角丸の枠に太字で書く。大きさは文言によらず固定で、情報の種類ごとに行の位置を
 # 決めておき、情報が無い種類は空白にして他の行を動かさない
 PANEL_FONT_PX = 14
+# 【2026-12-13・ユーザー「文字のにじみはフォントによるものかもしれません。別なフォントを考えて」】
+# 標準の Yu Gothic UI は線が細く、録画で縮められるとかすれた。線の太いメイリオ UI(Windows に標準で入っている)にする。
+# 無い環境では次の候補を使う
+PANEL_FONT_FAMILIES = ["Meiryo UI", "Meiryo", "Yu Gothic UI"]
 PANEL_PADDING = 6
-PANEL_ALPHA = 170
+PANEL_ALPHA = 200  # 下地の濃さ。170 では録画で背景の絵柄が透けて文字が読みにくかった(2026-12-13)
+# 文字の黒い縁取り(論理px のずらし)。斜めも入れて縁を途切れさせない
+PANEL_OUTLINE_COLOR = QtGui.QColor(0, 0, 0)
+PANEL_OUTLINE_OFFSETS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)]
 PANEL_TEXT_WIDTH = 240
 PANEL_MIN_WIDTH = 120  # 盤面の横に余裕が無くてもこれ以上には縮めない(文字の部分の幅。論理px)
 PANEL_GAP = 8  # パネルと盤面の枠の間隔(論理px)
@@ -1827,6 +1834,38 @@ PANEL_LINES = sum(rows for _, rows in PANEL_SLOTS)
 PANEL_MAX_SLOT_ROWS = 4
 PANEL_TEXT_COLOR = QtGui.QColor(255, 255, 255)
 PANEL_SELF_COLOR = QtGui.QColor(80, 160, 255)  # ぷよのパネルと同じ青
+# 【2026-12-13・ユーザー「情報パネルにその瞬間を色文字で表現させたい」】思考エンジンが相殺外し(予告を相殺せずに受け、
+# 後の手で大きく撃つ)の読み筋を選んでいる間は、狙いの欄をこの色で書く。KasugAI の狙いは「相殺外し(予告N行を受ける)」で始まる
+PANEL_DODGE_COLOR = QtGui.QColor(255, 150, 30)  # だいだい色
+PANEL_DODGE_MARK = "相殺外し"
+# 【2026-12-13・ユーザー「色は出たけど一瞬だけでどのような内容かわからなかった。数手分は表示するように」】
+# 相殺外しの狙いは、読み筋が変わっても出たミノの数でこの手数のあいだ残す
+PANEL_DODGE_HOLD_PIECES = 3
+
+
+class DodgeAimHold:
+    """相殺外しの狙いを数手のあいだ情報パネルに残す。
+
+    思考エンジンの狙いは探索が進むたびに変わるので、相殺外しの文言は一瞬で消えて読めなかった。
+    相殺外しの狙いが来たら覚えておき、出たミノの数(piece_count)で PANEL_DODGE_HOLD_PIECES 手のあいだ、
+    別の狙いの代わりにそれを出す。新しい相殺外しが来たら、そちらに置き換えて数え直す。
+    """
+
+    def __init__(self, hold_pieces: int = PANEL_DODGE_HOLD_PIECES) -> None:
+        self.hold_pieces = hold_pieces
+        self.aim: str | None = None
+        self.until = 0
+
+    def show(self, aim: str | None, piece_count: int) -> str | None:
+        """出す狙い。aim は思考エンジンの今の狙い、piece_count はこれまでに出たミノの数。"""
+        if aim and PANEL_DODGE_MARK in aim:
+            self.aim = aim
+            self.until = piece_count + self.hold_pieces
+            return aim
+        if self.aim is not None and piece_count < self.until:
+            return self.aim
+        self.aim = None
+        return aim
 
 
 def engine_panel_text(name: str) -> str:
@@ -1834,11 +1873,48 @@ def engine_panel_text(name: str) -> str:
     return f"エンジン: {name}"
 
 
+# 【2026-12-13・ユーザー「置きミスと置いた手数が行の折り返しになっているのも直したい」】
+# 1行に入らない行は、まずこの区切りの所で分ける(「(0.00」と「回/100手)」、「合計 80」と「手」のように
+# 数と単位の間で切れて読みにくかった)
+PANEL_SEPARATOR = " / "
+
+
+def _pack(segments: list[str], joiner: str, width_of, max_width: float) -> list[str]:  # noqa: ANN001
+    """segments を joiner でつなぎ、max_width に入るだけ1行に詰める。"""
+    out: list[str] = []
+    cur = ""
+    for seg in segments:
+        if cur and width_of(cur + joiner + seg) > max_width:
+            out.append(cur)
+            cur = seg
+        else:
+            cur = cur + joiner + seg if cur else seg
+    out.append(cur)
+    return out
+
+
+def _split_at_separators(text: str, width_of, max_width: float) -> list[str]:  # noqa: ANN001
+    """改行で分け、max_width に入らない行は PANEL_SEPARATOR の所で、入るだけ詰めて分ける(区切りは行頭に残さない)。
+    それでも入らない所は「 (」の前で分ける(括弧の中を1行に保つ)。"""
+    out: list[str] = []
+    for part in text.split("\n"):
+        if width_of(part) <= max_width:
+            out.append(part)
+            continue
+        for piece in _pack(part.split(PANEL_SEPARATOR), PANEL_SEPARATOR, width_of, max_width):
+            if width_of(piece) > max_width and " (" in piece:
+                head, *rest = piece.split(" (")
+                out += _pack([head] + ["(" + r for r in rest], " ", width_of, max_width)
+            else:
+                out.append(piece)
+    return out
+
+
 def wrap_panel_text(text: str, width_of, max_width: float, rows: int, word_break: bool = False) -> list[str]:  # noqa: ANN001
     """文字単位で max_width に収まるよう折り返し(改行でも分ける)、rows 行を超える分は最後の行の末尾を「…」にする。
     word_break なら空白で折り返す(英語の単語を切らない。1語が入らなければ文字単位)。"""
     lines: list[str] = []
-    for part in text.split("\n"):
+    for part in _split_at_separators(text, width_of, max_width):
         cur = ""
         for ch in part:
             if cur and width_of(cur + ch) > max_width:
@@ -1883,6 +1959,7 @@ class InfoPanel(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
         font = self.font()
+        font.setFamilies(PANEL_FONT_FAMILIES)
         font.setPixelSize(PANEL_FONT_PX)
         font.setBold(True)
         self.setFont(font)
@@ -1943,6 +2020,9 @@ class InfoPanel(QtWidgets.QWidget):
     def rows(self) -> list[tuple[str, QtGui.QColor]]:
         """種類ごとの行数(slot_rows)の合計の行ぶんの (文言, 文字色)。空の種類・余った行は空文字。"""
         colors = {"status": self.status_color, "ren": PANEL_SELF_COLOR}
+        # 相殺外しの読み筋の間は狙いの欄を色文字にする(訳す前の日本語の文言で見分ける)
+        if PANEL_DODGE_MARK in self.slots.get("aim", ""):
+            colors["aim"] = PANEL_DODGE_COLOR
         width_of = QtGui.QFontMetrics(self.font()).horizontalAdvance
         out: list[tuple[str, QtGui.QColor]] = []
         if self._language != i18n.language():
@@ -1968,8 +2048,14 @@ class InfoPanel(QtWidgets.QWidget):
         metrics = QtGui.QFontMetrics(self.font())
         for i, (line, color) in enumerate(self.rows()):
             if line:
+                pos = QtCore.QPointF(PANEL_PADDING, PANEL_PADDING + metrics.ascent() + metrics.height() * i)
+                # 【2026-12-13・ユーザー「情報パネルの文字がにじむような見た目で視認性が悪い」】録画・配信で縮められると
+                # 文字の縁が背景に溶けたので、黒い縁取りを先に描いてから文字を重ねる
+                painter.setPen(PANEL_OUTLINE_COLOR)
+                for dx, dy in PANEL_OUTLINE_OFFSETS:
+                    painter.drawText(pos + QtCore.QPointF(dx, dy), line)
                 painter.setPen(color)
-                painter.drawText(QtCore.QPointF(PANEL_PADDING, PANEL_PADDING + metrics.ascent() + metrics.height() * i), line)
+                painter.drawText(pos, line)
         painter.end()
 
 
@@ -2720,6 +2806,9 @@ class AssistWorker(QtCore.QThread):
         self._last_next_debug_slots: tuple[str | None, ...] | None = None
         self._running = True
         self._last_current_piece: str | None = None
+        # 情報パネルに相殺外しの狙いを数手残す(出たミノの数で数える)
+        self._dodge_aim = DodgeAimHold()
+        self._spawned_pieces = 0
         # 新規スポーン(=「手が
         # 進んだ」)の検知は、ネクスト欄5枠のうち認識できている枠が変化した
         # 場合にのみ発火する方式に統一した。以前はcurrent_piece(落下中の
@@ -3651,6 +3740,7 @@ class AssistWorker(QtCore.QThread):
             # (通常の新規スポーンではHOLD欄は静止画像で画像判定自体が
             # 正しく機能する)、常にHOLD欄の画像判定をそのまま信じる。
             old_hold_piece = self._prev_hold_piece
+            self._spawned_pieces += 1  # 相殺外しの狙いを残す手数を数える
             # 固定検出用に、更新前の「直前の手番の操作ミノ」を控えておく。
             previous_piece = self._last_current_piece
             # HOLD欄が読めなかった場合、そのNoneを「空欄」と解釈してはいけない
@@ -4042,7 +4132,7 @@ class AssistWorker(QtCore.QThread):
                 aim = (
                     f"{self._opener_kind()} {self._opener.template.name_ja} {self._opener.label_section()}".strip()
                     if self._opener is not None
-                    else best.aim
+                    else self._dodge_aim.show(best.aim, self._spawned_pieces)
                 )
                 slots = plan_panel_text(recognition.board, best, aim)
                 # 最大REN。ドットを出した後に計算する(ドットの表示を遅らせない)
