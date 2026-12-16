@@ -47,6 +47,10 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "kain.toml", "kasugai/kain.toml"),
     # 打ち方 rocbouquet の重み(KasugAI v1.2.0 Rocbouquet = Kain + 井戸の列の位置の減点。2026-12-09)
     (WORK / "TetrisAI" / "config" / "weights" / "rocbouquet.toml", "kasugai/rocbouquet.toml"),
+    # 打ち方 edge の重み(KasugAI v1.2.1 Edge = Rocbouquet + TST を撃てる時はすぐ撃つ。2026-12-13)
+    (WORK / "TetrisAI" / "config" / "weights" / "edge.toml", "kasugai/edge.toml"),
+    # 打ち方 noel の重み(KasugAI v1.2.2 Noel = Edge + C4W の安全度・開幕の見通し・井戸とテトリスの先延ばしの評価。2026-12-16)
+    (WORK / "TetrisAI" / "config" / "weights" / "noel.toml", "kasugai/noel.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの4つだけ
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
