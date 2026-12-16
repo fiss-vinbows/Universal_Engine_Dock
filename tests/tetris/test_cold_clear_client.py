@@ -156,6 +156,9 @@ class TestPlanParsing(unittest.TestCase):
         client.send_battle(0)
         msg = client._send.call_args[0][0]
         self.assertEqual((msg["incoming"], msg["opponent"]), ([], None), "予告が無い・相手の盤面が分からない")
+        client.send_battle(2, None, 0, flights=((5, 3),))
+        msg = client._send.call_args[0][0]
+        self.assertEqual(msg["incoming"], [{"lines": 2, "delay": 0}, {"lines": 5, "delay": 3}], "飛んでいる途中の攻撃")
 
     def test_aim_is_read(self) -> None:
         # 思考エンジンの狙い筋(TBP 拡張 "aim")を受け取る

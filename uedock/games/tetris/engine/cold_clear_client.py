@@ -435,12 +435,14 @@ class ColdClearClient:
         for piece in new_pieces:
             self._send({"type": "new_piece", "piece": piece})
 
-    def send_battle(self, incoming_lines: int, opponent_board: BoardState | None = None, opponent_incoming: int = 0) -> None:
+    def send_battle(self, incoming_lines: int, opponent_board: BoardState | None = None, opponent_incoming: int = 0,
+                    flights: tuple[tuple[int, int], ...] = ()) -> None:
         """予告(受けているおじゃまの行数)と相手の盤面を伝える(自作エンジンの TBP 拡張 "battle")。
 
         相殺をわざと外してカウンターする判断には、予告と相手の盤面が要る。
         支援モードでは相殺外しを使わない。Cold Clear 2 は知らないメッセージを無視する(TBP の約束)。
         自作エンジンは start のたびにこの情報を消すので、考え始めた後と手を伝えた後に送り直す。
+        flights は、まだ予告に出ていない飛んでいる途中の攻撃 (行数, 何手後の固定でせり上がるか) を届く順に並べたもの(2026-12-16)。
         """
         opponent = None
         if opponent_board is not None:
@@ -452,7 +454,8 @@ class ColdClearClient:
             }
         self._send({
             "type": "battle",
-            "incoming": [{"lines": incoming_lines, "delay": 0}] if incoming_lines > 0 else [],
+            "incoming": ([{"lines": incoming_lines, "delay": 0}] if incoming_lines > 0 else [])
+            + [{"lines": lines, "delay": delay} for lines, delay in flights],
             "gauge": 0,
             "opponent": opponent,
         })
