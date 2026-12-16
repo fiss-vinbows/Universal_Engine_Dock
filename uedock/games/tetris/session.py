@@ -61,6 +61,16 @@ def queued_type():  # noqa: ANN201
     return QtCore.Qt.ConnectionType.QueuedConnection
 
 
+def nameplate_name(registered: str, reported: str | None) -> str:
+    """ネームプレートに出す名前。エンジンが「登録の名前_何か」と名乗った時はその名前にする(KasugAI は重みのコードネームを
+    付けて「KasugAI_Rydia」のように名乗る)。それ以外は登録の名前のまま(利用者が付けた名前を勝手に変えない)。
+
+    【2026-12-13・ユーザー「ネームプレートについて KasugAIの後ろに_コードネーム名としたい」】
+    """
+    if reported and reported.startswith(registered + "_"):
+        return reported
+    return registered
+
 class TetrisAssistSession(QtCore.QObject):
     """テトリスの支援モード1回分。受け持つサイドごとに、思考エンジン・観測のスレッド・オーバーレイ・情報パネルを持つ。"""
 
@@ -213,7 +223,11 @@ class TetrisAssistSession(QtCore.QObject):
         if self.game_window is None or self.request.layout != LAYOUT_VERSUS:
             return
         w = self.game_window
-        names = {board_side(s.side): s.engine.name for s in self.request.sides if s.engine is not None}
+        names = {
+            board_side(s.side): nameplate_name(s.engine.name, getattr(self.clients.get(s.side), "info_name", None))
+            for s in self.request.sides
+            if s.engine is not None
+        }
         self.nameplates = show_engine_nameplates((w.left, w.top, w.width, w.height), names, _exclude_window_from_screen_capture)
 
     # ---- 動いている間 ----

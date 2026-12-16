@@ -139,6 +139,21 @@ class NameplateTest(Base):
         s.stop()
         self.assertEqual(s.nameplates, [])
 
+    def test_kasugai_shows_its_codename(self) -> None:
+        # KasugAI は重みのコードネームを付けて「KasugAI_Rydia」と名乗る。登録の名前で始まらない名乗りは使わない
+        s = self.begin(request([SideSetup("1p", KASUGAI), SideSetup("2p", CC2)]))
+        s.clients["1p"].info_name = "KasugAI_Rydia"
+        s.clients["2p"].info_name = "Cold Clear"
+        s.show_nameplates()
+        self.assertEqual([(p.side, p.text) for p in s.nameplates], [("1p", "KasugAI_Rydia"), ("2p", CC2.name)])
+        s.stop()
+
+    def test_nameplate_name(self) -> None:
+        self.assertEqual(session.nameplate_name("KasugAI", "KasugAI_Edge"), "KasugAI_Edge")
+        self.assertEqual(session.nameplate_name("KasugAI", "KasugAI"), "KasugAI")
+        self.assertEqual(session.nameplate_name("KasugAI", None), "KasugAI")
+        self.assertEqual(session.nameplate_name("わたしのAI", "KasugAI_Edge"), "わたしのAI", "利用者が付けた名前を変えた")
+
     def test_solo_has_no_nameplate(self) -> None:
         s = self.begin(request([SideSetup("solo", KASUGAI)], layout=LAYOUT_SOLO))
         s.show_nameplates()

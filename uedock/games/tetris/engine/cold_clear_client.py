@@ -269,6 +269,8 @@ class ColdClearClient:
             raise RuntimeError(f"{exc}{NOT_TBP_HINT}") from exc
         if info.get("type") != "info":
             raise RuntimeError(f"{self.label}から予期しない初期メッセージ: {info}{NOT_TBP_HINT}")
+        # エンジンが名乗った名前(KasugAI は重みのコードネームを付けて「KasugAI_Rydia」のように名乗る。ネームプレートに使う)
+        self.info_name: str | None = info["name"] if isinstance(info.get("name"), str) and info["name"] else None
         self._send({"type": "rules"})
         ready = self._recv()
         if ready.get("type") != "ready":
