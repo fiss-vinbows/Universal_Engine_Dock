@@ -52,10 +52,11 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     # 打ち方 noel の重み(KasugAI v1.2.2 Noel = Edge + C4W の安全度・開幕の見通し・井戸とテトリスの先延ばしの評価。2026-12-16)
     (WORK / "TetrisAI" / "config" / "weights" / "noel.toml", "kasugai/noel.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
-    # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの4つだけ
+    # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
+    # tetris_c3.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
     *((WORK / "Puyo-YamaNEKO" / "weights" / name, f"yamaneko/weights/{name}")
-      for name in ("c4_free.json", "learned_remain_v1.json", "gtr_forms.json", "opening_book.json")),
+      for name in ("c4_free.json", "learned_remain_v1.json", "gtr_forms.json", "opening_book.json", "tetris_c3.json")),
 ]
 # 実行ファイルに入れる説明(エクスプローラーのプロパティに出る)
 ENGINE_DESCRIPTIONS = {
