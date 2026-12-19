@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from .. import i18n, virtual_controller
+from .. import character_select, i18n, virtual_controller
 from ..assist import build_requests, mixed_note
 from ..capture.game_window import (
     CLIENT_SIZE_PRESETS,
@@ -48,7 +48,7 @@ from ..recording import (
     save_enabled as save_recording,
     save_settings as save_recording_settings,
 )
-from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY, FEATURE_RECORDING
+from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY, FEATURE_RECORDING, FEATURE_VIRTUAL_CONTROLLER
 from ..plugin_loader import PluginManager, save_disabled, save_extra_dirs, set_current
 from .engine_dialog import EngineRegistryDialog
 from .game_keys_dialog import GameKeysDialog
@@ -86,7 +86,28 @@ class SideBox(QtWidgets.QGroupBox):
         self.engine_combo = QtWidgets.QComboBox()
         self.engine_combo.currentIndexChanged.connect(self._emit)
         self.engine_combo.currentIndexChanged.connect(self._tell_engine)
-        form.addRow("思考エンジン:", self.engine_combo)
+        self.engine_combo.currentIndexChanged.connect(self._load_character)
+        # 「キャラ選択」(標準プラグインの仮想コントローラー)で選ぶキャラクター。2P だけ
+        self._can_pick_character = False
+        self.character_box = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self.character_box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QtWidgets.QLabel("キャラ:"))
+        self.character_combo = QtWidgets.QComboBox()
+        self.character_combo.setToolTip("この思考エンジンの時に「キャラ選択」で選ぶキャラクターです(思考エンジンごとに覚えます)")
+        self.character_combo.addItem("決めない", None)
+        for r in range(character_select.ROWS):
+            for c in range(character_select.COLS):
+                self.character_combo.addItem(character_select.character_label((r, c)), (r, c))
+        self.character_combo.activated.connect(self._save_character)  # 人が選んだ時だけ
+        row.addWidget(self.character_combo)
+        self.character_box.hide()
+        engine_row = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(engine_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.engine_combo, 1)
+        row.addWidget(self.character_box)
+        form.addRow("思考エンジン:", engine_row)
         # 支援なしにした対戦のサイドで遊ぶゲーム。異種戦で相手を支援しない時に、支援する側が相手の種類を知るためのもの
         self.played_combo = QtWidgets.QComboBox()
         self.played_combo.setToolTip(
@@ -121,6 +142,17 @@ class SideBox(QtWidgets.QGroupBox):
         """ゲームモードの設定項目に、今の思考エンジンを伝える(エンジンによって使えない項目を暗転させる用)。"""
         if self._panel is not None and hasattr(self._panel, "set_engine"):
             self._panel.set_engine(self.engine())
+
+    def _load_character(self) -> None:
+        """今の思考エンジンで使うキャラクターを出す(2P で、仮想コントローラーが使える時だけ見せる)。"""
+        self.character_box.setVisible(self._can_pick_character and bool(self.engine()))
+        cell = character_select.character_for(self.game(), self.engine())
+        index = next((i for i in range(1, self.character_combo.count()) if tuple(self.character_combo.itemData(i)) == cell), 0)
+        self.character_combo.setCurrentIndex(index)
+
+    def _save_character(self) -> None:
+        cell = self.character_combo.currentData()
+        character_select.save_character(self.game(), self.engine(), None if cell is None else tuple(cell))
 
     def game(self) -> str:
         return self.game_combo.currentData() or NO_GAME
@@ -166,6 +198,9 @@ class SideBox(QtWidgets.QGroupBox):
                 index = self.engine_combo.findData(wanted)
                 self.engine_combo.setCurrentIndex(index if index >= 0 else max(0, self.engine_combo.findData(mode.default_engine())))
             self.engine_combo.setEnabled(mode is not None)
+            self._can_pick_character = (self.side == character_select.SIDE
+                                        and plugins.has_feature(FEATURE_VIRTUAL_CONTROLLER))
+            self._load_character()
             self._load_played(modes, selection, window)
             self._set_panel(mode)
         finally:

@@ -516,7 +516,7 @@ class TestClickPad(unittest.TestCase):
         self.assertEqual(len(added), 1)
 
         controls = added[0]
-        self.assertEqual(set(controls.buttons), {"LEFT", "UP", "DOWN", "RIGHT", "A"})  # 十字キーと A をバーに直接
+        self.assertEqual(set(controls.buttons), {"LEFT", "UP", "DOWN", "RIGHT", "A", "B"})  # 十字キーと A・B をバーに直接
         controls.buttons["A"].pressed.emit()
         self.assertEqual(self.env.pads[0].pressed, {"A"})
         self.assertEqual(self.env.hub.owner("2p"), self.module.PAD_OWNER)

@@ -24,6 +24,7 @@ a = Analysis(
     ] + VGAMEPAD_DLL,
     # プラグイン(exe の隣の plugins/)が使う本体のモジュール。exe の中から import できるように入れておく
     hiddenimports=["uedock.plugin_api", "uedock.game_mode", "uedock.extension", "uedock.virtual_controller", "uedock.key_relay",
+                   "uedock.character_select",
                    "vgamepad"],
     hookspath=[],
     runtime_hooks=[],

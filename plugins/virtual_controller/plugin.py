@@ -4,8 +4,9 @@
 1人にしか割り当てられないので、2人目をこのコントローラーで操作する。ViGEmBus ドライバーが要る(利用者が入れる)。
 
 - メイン画面に「仮想コントローラー…」のボタンを足す。押すと、ドライバーの状態・つなぐ・試しに押す・中継の画面を開く
-- 支援モード中は、上のバーに押す側(1P/2P)・十字キー・A・「その他」を足す。クリックしている間、仮想コントローラーのボタンを押す。
+- 支援モード中は、上のバーに押す側(1P/2P)・十字キー・A・B・「その他」を足す。クリックしている間、仮想コントローラーのボタンを押す。
   「その他」は、ほかのボタンもあるパッドを開く(手元にコントローラーが無くても、メニューの移動・決定・START などを押せる)
+  「キャラ選択」は、2P の思考エンジンに合わせたキャラクターと、ぷよぷよ・テトリスを、画面を見ながら選んで決定する(uedock/character_select.py)
 - キーボードからの中継(uedock/key_relay.py)を、設定(config/virtual_controller.json)に合わせて動かす
 - このプラグインを無効にすると、仮想コントローラーはほかのプラグインからも使えなくなり、つないだものは外れる
 """
@@ -15,11 +16,12 @@ from __future__ import annotations
 import ctypes
 import importlib.util
 import sys
+import threading
 from pathlib import Path
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from uedock import key_relay, virtual_controller as vc
+from uedock import character_select, key_relay, virtual_controller as vc
 from uedock.extension import Extension
 from uedock.i18n import Catalog
 from uedock.plugin_api import FEATURE_VIRTUAL_CONTROLLER, Plugin
@@ -30,7 +32,8 @@ DELAY_MS = 3000  # 「3秒後に押す」の待ち時間
 TAP_MS = 150  # 3秒後に押す時の、押している長さ
 REFRESH_MS = 500  # 画面の表示を直す間隔(中継はフックのスレッドで動くので、画面からは定期的に見る)
 
-OWNER_TEXT = {key_relay.OWNER: "キーボードからの中継", TEST_OWNER: "試しに押す", PAD_OWNER: "クリックで押すパッド"}
+OWNER_TEXT = {key_relay.OWNER: "キーボードからの中継", TEST_OWNER: "試しに押す", PAD_OWNER: "クリックで押すパッド",
+              character_select.OWNER: "キャラ選択"}
 
 # パッドのボタンの並び: (ボタン名, 行, 列)。左に十字キー、右に A・B・X・Y(Xbox の並び)、上に LB・RB、真ん中に BACK・START
 PAD_LAYOUT = [
@@ -463,16 +466,69 @@ class ClickPad(QtWidgets.QWidget):
 
 
 # 上のバーに直接並べるボタン(ボタン名, 表示)。メニューの移動と決定に使う十字キーと A
-BAR_BUTTONS = [("LEFT", "←"), ("UP", "↑"), ("DOWN", "↓"), ("RIGHT", "→"), ("A", "A")]
+BAR_BUTTONS = [("LEFT", "←"), ("UP", "↑"), ("DOWN", "↓"), ("RIGHT", "→"), ("A", "A"), ("B", "B")]
 # バーのボタンの見た目(「支援モードを終了」と同じ黒地。白いタイトルバーに埋もれないように)
 BAR_STYLE = ("QPushButton { color: white; background: #111; border: 1px solid #555; padding: 2px 12px; font-weight: bold; }"
              "QPushButton:hover { background: #333; } QPushButton:pressed { background: #556; }")
 
 
-class BarControls(QtWidgets.QWidget):
-    """上のバーに並べる部品: 押す側の切り替え・十字キー・A・ほかのボタンのパッドを開くボタン。"""
+class CharacterPicker(QtCore.QObject):
+    """「キャラ選択」: 2P の思考エンジンに合わせたキャラクターを、別のスレッドで選ぶ。選んでいる間にもう一度押すと中止する。"""
 
-    def __init__(self, side: SharedSide, presser: Presser, open_pad) -> None:  # noqa: ANN001
+    told = QtCore.pyqtSignal(str)  # 結果の知らせ(別のスレッドから画面へ渡す)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.engine: str | None = None  # 2P を支援している思考エンジンの名前
+        self.game = ""  # 2P のゲームモードの ID
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def toggle(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._stop.set()
+            return
+        if self.engine is None:
+            self.told.emit("2P を支援していないので、キャラクターを決められません")
+            return
+        cell = character_select.character_for(self.game, self.engine)
+        if cell is None:
+            self.told.emit(f"{self.engine} で使うキャラクターが決まっていません(メイン画面の思考エンジンの右で選べます)")
+            return
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(cell, self._style(), self._stop), name="character-select", daemon=True)
+        self._thread.start()
+
+    def cancel(self) -> None:
+        """選んでいる途中なら中止する(終わるのは待たない)。"""
+        self._stop.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self.engine = None
+
+    def _style(self) -> str | None:
+        """キャラクターの後に選ぶ方(ぷよぷよ・テトリスのほかのゲームモードでは選ばない)。"""
+        return self.game if self.game in character_select.STYLES else None
+
+    def _run(self, cell: character_select.Cell, style: str | None, stop: threading.Event) -> None:
+        try:
+            character_select.select_character(cell, stop, style)
+            text = f"{character_select.character_label(cell)}を選びました"
+        except character_select.CharacterSelectError as exc:
+            text = str(exc)
+        except Exception as exc:  # noqa: BLE001  画面の取り込みの失敗など。理由を画面に出す
+            text = f"キャラクターを選べませんでした: {type(exc).__name__}: {exc}"
+        self.told.emit(text)
+
+
+class BarControls(QtWidgets.QWidget):
+    """上のバーに並べる部品: 押す側の切り替え・十字キー・A・B・ほかのボタンのパッドを開くボタン。"""
+
+    def __init__(self, side: SharedSide, presser: Presser, open_pad, pick_character=lambda: None,  # noqa: ANN001
+                 cancel_pick=lambda: None) -> None:  # noqa: ANN001
         super().__init__()
         self.shared_side = side
         self.presser = presser
@@ -490,12 +546,18 @@ class BarControls(QtWidgets.QWidget):
             b.setToolTip(f"仮想コントローラーの {vc.BUTTON_TEXT[button]}")
             self.buttons[button] = b
             layout.addWidget(b)
+        self.buttons["B"].pressed.connect(cancel_pick)  # 戻る操作なので、自動で選んでいる途中なら止める
         self.more_button = QtWidgets.QPushButton("その他")
-        self.more_button.setToolTip("ほかのボタン(B・X・Y・LB・RB・START・BACK)のパッドを開きます")
+        self.more_button.setToolTip("ほかのボタン(X・Y・LB・RB・START・BACK)のパッドを開きます")
         self.more_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.more_button.clicked.connect(lambda: open_pad(self.more_button))
         layout.addWidget(self.more_button)
-        for w in (self.side_button, self.more_button, *self.buttons.values()):
+        self.character_button = QtWidgets.QPushButton("キャラ選択")
+        self.character_button.setToolTip("2P の思考エンジンに合わせたキャラクターと、ぷよぷよ・テトリスを選んで決定します(キャラクターセレクト画面で押す。もう一度押すと中止)")
+        self.character_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.character_button.clicked.connect(lambda: pick_character())
+        layout.addWidget(self.character_button)
+        for w in (self.side_button, self.more_button, self.character_button, *self.buttons.values()):
             w.setStyleSheet(BAR_STYLE)
         self._show_side(side.value)
         side.changed.connect(self._show_side)
@@ -525,6 +587,7 @@ class ControllerExtension(Extension):
         self.presser: Presser | None = None
         self.pad: ClickPad | None = None  # 上のバーの「その他」から開くパッド(最初に開く時に作る)
         self.bar_controls: list[BarControls] = []
+        self.picker: CharacterPicker | None = None  # 「キャラ選択」(最初に使う時に作る)
 
     def install(self, window) -> None:  # noqa: ANN001
         self.window = window
@@ -548,15 +611,22 @@ class ControllerExtension(Extension):
         if self.side is None:
             self.side = SharedSide()
             self.presser = Presser(self.side)
+            self.picker = CharacterPicker()
+            self.picker.told.connect(self.presser._tell)
         return self.side, self.presser
 
     def session_ready(self, game: str, session) -> None:  # noqa: ANN001
-        """上のバーに十字キー・A・「その他」を足す(終了ボタンを出す側のバーだけ)。"""
+        """上のバーに十字キー・A・B・「その他」を足す(終了ボタンを出す側のバーだけ)。"""
         add = getattr(session, "add_bar_widget", None)
         if add is None:
             return
         side, presser = self._parts()
-        controls = BarControls(side, presser, self._toggle_pad)
+        # ぷよ対テトリスでは、2P がバーを持たない側のセッションのこともあるので、足せるかどうかに関係なく覚える
+        for setup in getattr(getattr(session, "request", None), "sides", ()):
+            if setup.side == character_select.SIDE and setup.engine is not None:
+                self.picker.engine = setup.engine.name
+                self.picker.game = game
+        controls = BarControls(side, presser, self._toggle_pad, self.picker.toggle, self.picker.cancel)
         if add(controls):
             self.bar_controls.append(controls)
         else:
@@ -573,6 +643,8 @@ class ControllerExtension(Extension):
             self.pad.show_below(anchor)
 
     def _close_pad(self) -> None:
+        if self.picker is not None:
+            self.picker.stop()
         if self.pad is not None:
             self.pad.hide()
         if self.presser is not None:
