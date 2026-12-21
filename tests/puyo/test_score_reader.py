@@ -160,14 +160,14 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=231)] * 2, 0.0)
-        me.chain_expected = NS(steps=8, score=21_260)
+        me.chain_expected = NS(step_totals=(), steps=8, score=21_260)
         w._on_self_chain_start()
         # 実機と同じく段ごとに合計が増える(7段目まで)
         t = self._feed([ScoreReading(total=v) for v in (271, 591, 1_231, 2_511, 5_071, 9_971, 15_091) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 8, 21_260
         w._now = t
         w._on_self_chain_end(me)  # 追跡が早めに終わりとみなした
-        me.chain_expected = NS(steps=1, score=40)
+        me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()  # 最後の段を新しい発火と見た
         self.assertEqual(w._self_fire, (8, 21_260, True), "続きの段だけの再現に戻している")
         t = self._feed([ScoreReading(total=21_491)] * 2, t)
@@ -189,13 +189,13 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=155)] * 2, 0.0)
-        me.chain_expected = NS(steps=5, score=6_020)
+        me.chain_expected = NS(step_totals=(), steps=5, score=6_020)
         w._on_self_chain_start()
         t = self._feed([ScoreReading(total=v) for v in (195, 695, 1_595, 2_875, 6_175) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 5, 6_020
         w._now = t
         w._on_self_chain_end(me)
-        me.chain_expected = NS(steps=1, score=180)
+        me.chain_expected = NS(step_totals=(), steps=1, score=180)
         w._on_self_chain_start()  # 6段目を新しい発火と見た
         t = self._feed([ScoreReading(total=12_115)] * 2, t)
         me.chain_steps, me.chain_score = 1, 180
@@ -216,7 +216,7 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=7_603)] * 2, 0.0)
-        me.chain_expected = NS(steps=6, score=9_180)
+        me.chain_expected = NS(step_totals=(), steps=6, score=9_180)
         w._on_self_chain_start()
         t = self._feed([ScoreReading(total=v) for v in (7_643, 7_963, 9_103, 10_383, 12_943, 16_783) for _ in range(2)], t)
         me.chain_steps, me.chain_score = 6, 9_180
@@ -235,7 +235,7 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=10_216)] * 2, 0.0)
-        me.chain_expected = NS(steps=6, score=8_680)
+        me.chain_expected = NS(step_totals=(), steps=6, score=8_680)
         w._on_self_chain_start()
         totals = (10_256, 10_576, 11_216, 12_496, 15_056, 18_896, 24_016)
         t = self._feed([ScoreReading(total=v) for v in totals for _ in range(2)], t)
@@ -254,7 +254,7 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=337)] * 2, 0.0)
-        me.chain_expected = NS(steps=1, score=40)
+        me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()
         t = self._feed([ScoreReading(total=v) for v in (377, 697, 1_337) for _ in range(2)], t)
         self.assertEqual(w._self_fire, (3, 1_000, True), "外れた再現(1連鎖 40点)を出し続けている")
@@ -270,6 +270,24 @@ class ChainScoreTest(unittest.TestCase):
         self._feed([None] * 10, t)
         self.assertEqual(w._self_fire, (7, 22_540, False))
 
+    def test_too_high_replay_switches_when_a_step_score_differs(self) -> None:
+        # 再現の方が多い連鎖も、段ごとの合計が再現と合わなければ、連鎖中に点数表示の値に切り替える
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"]
+        t = self._feed([ScoreReading(total=0)] * 2, 0.0)
+        me.chain_expected = NS(steps=4, score=2_280, step_totals=(40, 360, 1_000, 2_280))
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(total=40)] * 2, t)
+        me.chain_steps = 5
+        w._on_self_chain_step(me)  # 1段を2段と数えても、点数表示が再現どおりなら再現のまま
+        self.assertEqual(w._self_fire, (4, 2_280, True))
+        t = self._feed([ScoreReading(total=540)] * 2, t)
+        self.assertEqual(w._self_fire, (4, 2_280, True), "逆算を待たずに値を変えている")
+        self._feed([ScoreReading(total=1_440)] * 2, t)  # 2段続けて合わず、逆算でも決まらない
+        self.assertEqual(w._self_fire, (3, 1_440, True))
+
     def test_correct_replay_is_kept_until_the_last_score(self) -> None:
         # 再現が当たっていて、連鎖の終わりの時に最後の段の点がまだ読めていない: 再現の値のまま出す
         from types import SimpleNamespace as NS
@@ -277,7 +295,7 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=1_000)] * 2, 0.0)
-        me.chain_expected = NS(steps=3, score=1_000)
+        me.chain_expected = NS(step_totals=(), steps=3, score=1_000)
         w._on_self_chain_start()
         t = self._feed([ScoreReading(total=v) for v in (1_040, 1_360) for _ in range(2)], t)
         self.assertEqual(w._self_fire, (3, 1_000, True))
@@ -294,7 +312,7 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=150)] * 2, 0.0)
-        me.chain_expected = NS(steps=1, score=40)
+        me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()
         t = self._feed([ScoreReading(total=190)] * 2, t)
         # 出現が先。この時の追跡は、前の連鎖の点数と観測の段数を持ったまま(実機: 1連鎖 40点を「再現 2連鎖 10,900点」と比べた)
@@ -306,7 +324,7 @@ class ChainScoreTest(unittest.TestCase):
         w._now = t
         w._on_self_chain_end(me)  # 少し後に連鎖の終わり
         t = self._feed([None] * 5 + [ScoreReading(total=198)] * 2, t)  # 少し後に下キーの点
-        me.chain_expected = NS(steps=6, score=8_740)
+        me.chain_expected = NS(step_totals=(), steps=6, score=8_740)
         w._now = t
         w._on_self_chain_start()  # 置いた組ぷよで新しい連鎖
         self.assertEqual(w._self_fire, (6, 8_740, True), "前の連鎖の続きにしている")
@@ -328,7 +346,7 @@ class ChainScoreTest(unittest.TestCase):
         w = self.worker
         me = w.trackers["self"]
         t = self._feed([ScoreReading(total=11)] * 2, 0.0)
-        me.chain_expected = NS(steps=1, score=40)
+        me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()
         t = self._feed([ScoreReading(total=11 + 40 + ALL_CLEAR_SCORE)] * 2, t)
         me.chain_steps, me.chain_score = 1, 40

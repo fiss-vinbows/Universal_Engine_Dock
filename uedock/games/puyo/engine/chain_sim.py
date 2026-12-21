@@ -26,6 +26,7 @@ class ChainResult:
     cleared: int  # 消えた個数(おじゃま込み)
     final: list[list[str]]  # 連鎖後の盤面
     step_cleared: tuple[int, ...] = ()  # 段ごとに消えた個数(おじゃま込み)
+    step_totals: tuple[int, ...] = ()  # 各段が終わった時点の点数の合計(ゲームの点数表示と段ごとに比べる)
 
 
 def _groups(cells: list[list[str]]) -> list[list[tuple[int, int]]]:
@@ -52,7 +53,7 @@ def _groups(cells: list[list[str]]) -> list[list[tuple[int, int]]]:
     return groups
 
 
-def _drop(cells: list[list[str]]) -> list[list[str]]:
+def drop(cells: list[list[str]]) -> list[list[str]]:
     out = [[EMPTY] * COLS for _ in range(ROWS)]
     for c in range(COLS):
         w = ROWS - 1
@@ -63,37 +64,43 @@ def _drop(cells: list[list[str]]) -> list[list[str]]:
     return out
 
 
-def simulate_chain(cells: list[list[str]]) -> ChainResult:
-    """盤面を落下させてから連鎖を最後まで進める。"""
-    board = _drop([row[:] for row in cells])
-    steps = 0
+def pop_step(board: list[list[str]], step: int) -> tuple[list[list[str]], int, int] | None:
+    """落ち切った盤面を1段だけ進める。返り値は (消えて落ちた後の盤面, その段の点数, 消えた個数(おじゃま込み))。消えなければ None。
+    step は何段目か(0から)。"""
+    groups = _groups(board)
+    if not groups:
+        return None
+    pop: set[tuple[int, int]] = set()
+    colors: set[str] = set()
+    group_bonus = 0
+    for g in groups:
+        pop.update(g)
+        colors.add(board[g[0][0]][g[0][1]])
+        group_bonus += GROUP_BONUS[min(11, len(g))]
+    # 隣接するおじゃまも消える(得点の個数には含めない: ama と同じ)
+    garbage: set[tuple[int, int]] = set()
+    for y, x in pop:
+        for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+            if 1 <= ny < ROWS and 0 <= nx < COLS and board[ny][nx] == GARBAGE:
+                garbage.add((ny, nx))
+    power = POWER[min(step, len(POWER) - 1)]
+    points = len(pop) * 10 * max(1, min(999, power + COLOR_BONUS[min(len(colors), 5)] + group_bonus))
+    after = [row[:] for row in board]
+    for y, x in pop | garbage:
+        after[y][x] = EMPTY
+    return drop(after), points, len(pop) + len(garbage)
+
+
+def simulate_chain(cells: list[list[str]], first_step: int = 0) -> ChainResult:
+    """盤面を落下させてから連鎖を最後まで進める。first_step は、連鎖の途中の盤面から続ける時の、もう済んだ段数(倍率が変わる)。
+    返す段数と点数は、ここから先の分だけ。"""
+    board = drop(cells)
     score = 0
-    cleared = 0
     per_step: list[int] = []
-    while True:
-        groups = _groups(board)
-        if not groups:
-            break
-        pop: set[tuple[int, int]] = set()
-        colors: set[str] = set()
-        group_bonus = 0
-        for g in groups:
-            pop.update(g)
-            colors.add(board[g[0][0]][g[0][1]])
-            group_bonus += GROUP_BONUS[min(11, len(g))]
-        pop_count = len(pop)
-        # 隣接するおじゃまも消える(得点の個数には含めない: ama と同じ)
-        garbage: set[tuple[int, int]] = set()
-        for y, x in pop:
-            for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
-                if 1 <= ny < ROWS and 0 <= nx < COLS and board[ny][nx] == GARBAGE:
-                    garbage.add((ny, nx))
-        power = POWER[min(steps, len(POWER) - 1)]
-        score += pop_count * 10 * max(1, min(999, power + COLOR_BONUS[min(len(colors), 5)] + group_bonus))
-        for y, x in pop | garbage:
-            board[y][x] = EMPTY
-        steps += 1
-        cleared += pop_count + len(garbage)
-        per_step.append(pop_count + len(garbage))
-        board = _drop(board)
-    return ChainResult(steps=steps, score=score, cleared=cleared, final=board, step_cleared=tuple(per_step))
+    totals: list[int] = []
+    while (step := pop_step(board, first_step + len(per_step))) is not None:
+        board, points, cleared = step
+        score += points
+        per_step.append(cleared)
+        totals.append(score)
+    return ChainResult(steps=len(per_step), score=score, cleared=sum(per_step), final=board, step_cleared=tuple(per_step), step_totals=tuple(totals))

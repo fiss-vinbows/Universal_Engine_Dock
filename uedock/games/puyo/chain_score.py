@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .vision.score_reader import ScoreReading
 
@@ -39,6 +39,7 @@ class ChainCount:
     # 合計が MIN_STEP_SCORE 以上増えた回数。ゲームは連鎖の1段ごとに1回合計を増やすので、これが連鎖数になる
     # (全消しの点は最後の段と一緒に入る)。過去の試合の 492 連鎖で再現が当たっていた連鎖数とすべて一致した(2026-12-12)
     score_steps: int = 0
+    totals: list[int] = field(default_factory=list)  # 段ごとの、連鎖の点数の合計(合計が増えるたびに1つ)
 
     @property
     def actual(self) -> int:
@@ -156,6 +157,8 @@ class ChainScoreCounter:
         if self.chain is not None and reading.total >= self.chain.now:
             if reading.total - self.chain.now >= MIN_STEP_SCORE:
                 self.chain.score_steps += 1
+                self.chain.now = reading.total
+                self.chain.totals.append(self.chain.actual)
             self.chain.now = reading.total
             return "total", self.chain, None
         return "", self.chain, None

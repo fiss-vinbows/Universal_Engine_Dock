@@ -56,6 +56,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .chain_infer import infer_chain, resume_chain, totals_fit
 from .chain_sim import ChainResult, simulate_chain
 from .puyo_field import COLS, ROWS
 from ..vision.cell_classifier import EMPTY, GARBAGE, GAME_COLORS, RED, UNKNOWN
@@ -88,6 +89,11 @@ SPAWN_AFTER_STEP_MIN_SECONDS = 0.2
 # ネクストが変わった時、新しいネクストが以前のネクネクと一致しなくても、
 # このフレーム数続けば(認識の食い違いが定常化したとみなして)spawn として受け入れる
 NEXT_RESYNC_FRAMES = 8
+# 再現した連鎖の段がまだ残っている間は、ネクネクだけの変化(同じ組ぷよが続く時の出現の証拠)がこの秒数続くまで出現にしない。
+# 2026-12-19: 6連鎖の2段目の後にネクネクの (紫, 赤) を一瞬 (紫, 黄) と読み、連鎖を 2連鎖 360点で区切った
+SAME_PAIR_IN_CHAIN_SECONDS = 0.5
+# 点滅から作り直した盤面と、確定盤面に置いた手を足した盤面の個数の差が、これ以下なら読み落とし・読み足しとみなす
+FLASH_MAX_MISREAD = 4
 # 予告おじゃまはこの秒数同じ値が続いたら採用する(落下中のおじゃまが帯を横切る誤検出を除く)
 PENDING_STABLE_SECONDS = 0.15
 # 予告が減って(降り始めて)から、この秒数のうちに取り込んだおじゃまの増加を、その予告の分とみなす。
@@ -470,6 +476,10 @@ class PlayerTracker:
     chain_step_drops: list[int] = field(default_factory=list)
     chain_observed: list[list[str]] | None = None
     chain_expected: ChainResult | None = None  # 発火直前盤面から再現した連鎖(復元できた時だけ)
+    # 進行中の連鎖で2フレーム続けて見えた盤面(古い順・同じものは1回)。落ちてきた13段目のぷよから連鎖全体を逆算する(refine_chain)
+    chain_seen: list[list[list[str]]] = field(default_factory=list)
+    _chain_seen_prev: list[list[str]] | None = None
+    _refined_with: tuple[int, int] = (0, 0)  # 最後に逆算した時の (見えた盤面の数, 読んだ合計の数)
     chain_started_t: float = 0.0  # 連鎖の開始を検出した時刻(相手の連鎖の残り時間の見積もり用)
     chain_score: int = 0  # 直前に終わった連鎖の点数(再現できた時。できなければ 0)
     _chain_last_change_t: float = -1.0  # 連鎖の開始・段の減少を最後に見た時刻
@@ -570,6 +580,10 @@ class PlayerTracker:
     _trigger_candidate: tuple[list[list[str]], float] | None = None
     # 確定した手の置き場所 (組ぷよ (子, 軸), {(行, 列): 色})。読めないマス(13段目)に着地したぷよの位置を決めるのに使う
     _placement_hint: tuple[Pair, dict[tuple[int, int], str]] | None = None
+    # まだ盤面に取り込んでいない、13段目に置いたはずのぷよ (列, 色, 相方の (行, 列, 色))。出現を見た時に置き場所の手がかりから
+    # 覚え、次の取り込みで13段目の記憶に移す。取り込みの前に次の手が置かれても失わない
+    _pending_hidden: list[tuple[int, str, tuple[int, int, str] | None]] = field(default_factory=list)
+    _noted_hint: object = None  # _pending_hidden に移した手がかり(同じものを二度使わない)
     carry: int = 0  # 攻撃の端数点
     # おじゃま1個に必要な点。端数点の余りに使う。
     # 正しくは連鎖を起こした時点の値だが、連鎖の終わりの値で計算する(連鎖の途中で区切りをまたいだ時だけ数点ずれる)
@@ -652,11 +666,12 @@ class PlayerTracker:
                 self.chain_steps = 0
                 self.chain_dropped = 0
                 self.chain_step_drops = []
+                self._clear_chain_seen()
                 self._last_chain_step_t = -1.0
                 self.chain_bonus = self.all_clear
                 self.all_clear = False
                 # 読めないマス(13段目・出現位置)のぷよを補う
-                self.chain_before = self._restore_invisible(self._with_expected_hidden(board))
+                self.chain_before = self._correct_by_placement(self._restore_invisible(self._with_expected_hidden(board)))
                 self.chain_before_source = "flash_frame"
                 self.chain_observed = None
                 self.chain_expected = simulate_chain(self.chain_before)
@@ -693,6 +708,72 @@ class PlayerTracker:
         if len(history) > FLASH_HISTORY_FRAMES:
             del history[0]
         return detected
+
+    def _correct_by_placement(self, board: list[list[str]]) -> list[list[str]]:
+        """点滅の直前の盤面(13段目を補ったもの)に読み落とし・読み足しがあれば、確定盤面に確定した手を置いた盤面に直す。
+
+        2026-12-19 の実機: 置いた直後の演出で2〜3個が読めず、8連鎖 23,280点を5連鎖 4,840点、3連鎖 1,180点を1連鎖 40点と
+        再現した(確定盤面+置いた手の再現は、どちらもゲームの点数と一致した)。
+        手を違う場所に置いた時は、足りない列と余る列の両方ができるので直さない。"""
+        hint = self._placement_hint
+        if self.settling or hint is None or hint is self._noted_hint or hint[0] != self.current_pair:
+            return board
+        placed = [row[:] for row in self.settled]
+        for (r, c), color in hint[1].items():
+            if placed[r][c] != EMPTY:
+                return board
+            placed[r][c] = color
+        if settle_cells(placed) != placed or not poppable_cells(placed):
+            return board
+
+        def subsequence(short: list[str], long: list[str]) -> bool:
+            rest = iter(long)
+            return all(x in rest for x in short)
+
+        lost = extra = 0
+        for c in range(COLS):
+            seen = [board[r][c] for r in range(ROWS - 1, 0, -1) if board[r][c] != EMPTY]
+            want = [placed[r][c] for r in range(ROWS - 1, 0, -1) if placed[r][c] != EMPTY]
+            if not (subsequence(seen, want) or subsequence(want, seen)):
+                return board
+            lost += max(0, len(want) - len(seen))
+            extra += max(0, len(seen) - len(want))
+        if (lost and extra) or lost + extra > FLASH_MAX_MISREAD:
+            return board
+        return placed
+
+    def _note_placement(self) -> None:
+        """操作中の組ぷよが置かれた(出現を見た): 確定した手の置き場所に13段目があれば、取り込みまで覚える。"""
+        hint = self._placement_hint
+        if hint is None or hint is self._noted_hint or hint[0] != self.current_pair:
+            return
+        self._noted_hint = hint
+        self._pending_hidden += self._hidden_of_hint(hint[1])
+
+    @staticmethod
+    def _hidden_of_hint(cells: dict[tuple[int, int], str]) -> list[tuple[int, str, tuple[int, int, str] | None]]:
+        out = []
+        for (r, c), color in cells.items():
+            if r == 0:
+                mate = next(((r2, c2, x) for (r2, c2), x in cells.items() if (r2, c2) != (r, c) and r2 > 0), None)
+                out.append((c, color, mate))
+        return out
+
+    def _with_pending_hidden(self, board: list[list[str]], current: bool = False) -> list[list[str]]:
+        """まだ取り込んでいない13段目のぷよを重ねた写し。相方が置いたとおりに見え、その列の12段目が埋まっている時だけ重ねる
+        (13段目が既に埋まっていれば、その上に置いたぷよは消えるので重ねない)。current なら操作中の組ぷよの手も使う。"""
+        pending = list(self._pending_hidden)
+        hint = self._placement_hint
+        if current and hint is not None and hint is not self._noted_hint and hint[0] == self.current_pair:
+            pending += self._hidden_of_hint(hint[1])
+        out = board
+        for c, color, mate in pending:
+            if out[0][c] != EMPTY or out[1][c] == EMPTY or (mate is not None and out[mate[0]][mate[1]] != mate[2]):
+                continue
+            if out is board:
+                out = [row[:] for row in board]
+            out[0][c] = color
+        return out
 
     def _with_placed_spawn_cells(self, snap: Snapshot, board: list[list[str]]) -> list[list[str]]:
         """出現位置(3列目12段目)へ置くと確定した手なら、そのマスのぷよを盤面に入れる。
@@ -732,6 +813,41 @@ class PlayerTracker:
         pair = self._last_placed_pair if self.settling else self.current_pair
         if pair is not None and sorted(added) == sorted(pair) and has_poppable_group(observed):
             self._trigger_candidate = ([row[:] for row in observed], snap.t)
+
+    def _clear_chain_seen(self) -> None:
+        self.chain_seen = []
+        self._chain_seen_prev = None
+        self._refined_with = (0, 0)
+
+    def _note_chain_board(self, observed: list[list[str]]) -> None:
+        """連鎖中に見えた盤面を覚える。落ちている途中・消えかけの1フレームだけの読みは入れない。"""
+        if self._chain_seen_prev == observed and not has_unknown(observed):
+            if observed in self.chain_seen:
+                self.chain_seen.remove(observed)  # 新しい順を保つ
+                self.chain_seen.append(observed)
+            else:
+                self.chain_seen.append([row[:] for row in observed])
+        self._chain_seen_prev = observed
+
+    def refine_chain(self, totals: list[int]) -> bool:
+        """連鎖中に見えた盤面とゲームの段ごとの点数の合計(totals。読めなければ空)から、再現が外れていれば連鎖全体を逆算し直す。
+        答えが1つに決まって再現を置き換えたら True。"""
+        key = (len(self.chain_seen), len(totals))
+        if not self.chain_active or key == self._refined_with:
+            return False
+        self._refined_with = key
+        if self.chain_expected is not None and self.chain_before is not None:
+            found = infer_chain(self.chain_before, self.chain_seen, totals)
+            if found is not None:
+                self.chain_expected, self.chain_before = found
+                return True
+            if totals_fit(self.chain_expected.step_totals, totals):
+                return False
+        resumed = resume_chain(self.chain_seen, totals)
+        if resumed is None:
+            return False
+        self.chain_expected = resumed
+        return True
 
     def set_placement_hint(self, pair: Pair | None, cells: dict[tuple[int, int], str] | None) -> None:
         """確定した手の置き場所(組ぷよと、2マスの (行, 列) → 色)。13段目のように画面で読めないマスに着地したぷよを
@@ -836,6 +952,7 @@ class PlayerTracker:
                     return
             self._next_mismatch_frames = 0
             # 操作中の組ぷよは以前のネクスト
+            self._note_placement()
             self._last_placed_pair = self.current_pair
             self.current_pair = self.next1
             self.next1, self.next2 = n1, n2
@@ -868,7 +985,14 @@ class PlayerTracker:
             # ネクストとネクネクが同じ組ぷよ(例: 黄黄・黄黄)だと、設置してもネクスト枠の
             # 表示が変わらず spawn を見落とす(実機で「同じ色が2手連続」の時に提案がズレた)。
             # この場合はネクネクの変化で spawn を検出する(new next1 = 旧 next2 = 旧 next1 なので整合)
+            exp = self.chain_expected
+            if (
+                self.chain_active and exp is not None and self.chain_steps < exp.steps
+                and snap.t - (self._next_candidate_t or snap.t) < SAME_PAIR_IN_CHAIN_SECONDS
+            ):
+                return  # 再現した連鎖の途中: 読み違いかもしれないので、続くのを待つ
             self._next_mismatch_frames = 0
+            self._note_placement()
             self._last_placed_pair = self.current_pair
             self.current_pair = self.next1
             self.next2 = n2
@@ -1032,6 +1156,7 @@ class PlayerTracker:
         """ネクスト枠の変化を使わずに手番を進める(盤面から設置・出現を検出した時)"""
         self._placed_candidate = None
         self._initial_pair_pending = False
+        self._note_placement()
         self._last_placed_pair = self.current_pair
         self.current_pair = self.next1
         if next_known:
@@ -1152,6 +1277,8 @@ class PlayerTracker:
         if self.current_pair is None and not self._detect_start_by_axis(snap, settled, events):
             self._infer_current_pair(snap, settled, events)
 
+        if self.chain_active:
+            self._note_chain_board(settled)
         self._remember_trigger(snap, settled)
         if self._detect_flash(snap, settled, events):
             return
@@ -1210,6 +1337,7 @@ class PlayerTracker:
                     self.chain_steps = 0
                     self.chain_dropped = 0
                     self.chain_step_drops = []
+                    self._clear_chain_seen()
                     self._last_chain_step_t = -1.0
                     self.chain_bonus = self.all_clear  # この連鎖にボーナスが乗る
                     self.all_clear = False  # 連鎖で全消しボーナスは消費される
@@ -1222,7 +1350,8 @@ class PlayerTracker:
                     else:
                         self.chain_before = [row[:] for row in self.settled]
                         self.chain_before_source = "settled_without_trigger"
-                        self.chain_expected = None  # 引き金が無い盤面では再現できない
+                        # 引き金が無い盤面では再現できない。置いた手まで取り込んだ後に消え始めた時は、確定盤面に4連結があるので再現できる
+                        self.chain_expected = simulate_chain(self.settled) if has_poppable_group(self.settled) else None
                     self._chain_last_change_t = snap.t
                     self._trigger_candidate = None
                     note = "(全消しボーナス付き)" if self.chain_bonus else ""
@@ -1384,7 +1513,7 @@ class PlayerTracker:
         """引き金を置いた盤面(点滅の直前・引き金の候補)に、読めないマス(13段目・3列目12段目の出現位置)のぷよを補う。
         13段目は記憶から重ねる。引き金の組ぷよが1個しか見えなければ、もう1個は読めないマスに着地したと推定する
         (横の列か真上で、着地できる読めないマスが1つに絞れる時だけ)。記憶は変えない。"""
-        out = self._with_hidden(board)
+        out = self._with_pending_hidden(self._with_hidden(board), current=True)
         pair = self._last_placed_pair if self.settling else self.current_pair
         if pair is None:
             return out
@@ -1413,23 +1542,29 @@ class PlayerTracker:
         return out
 
     def _apply_hidden(self, settled: list[list[str]]) -> list[list[str]]:
-        """記憶している13段目のぷよを観測盤面に重ねる。列の12段目が空なら(落ちたので)記憶を消す。"""
+        """記憶している13段目のぷよを観測盤面に重ねる。連鎖中に列の12段目が空になったら(落ちたので)記憶を消す。
+        連鎖中でなければ重ねないだけで、消すのは取り込む時(_take_in)にする: 13段目のぷよは連鎖でしか落ちず、演出で12段目が
+        1回読めなかっただけで記憶を失った(2026-12-19: 13段目の青を失い、5連鎖 5,640点を 2連鎖 420点と再現した)。"""
         out = None
         for col in range(COLS):
             if self._hidden[col] == EMPTY:
                 continue
             if settled[1][col] == EMPTY:
-                self._hidden[col] = EMPTY
+                if self.chain_active:
+                    self._hidden[col] = EMPTY
                 continue
             if out is None:
                 out = [row[:] for row in settled]
             out[0][col] = self._hidden[col]
-        return out if out is not None else settled
+        out = out if out is not None else settled
+        return out if self.chain_active else self._with_pending_hidden(out)
 
     def _hidden_placement_cell(self, settled: list[list[str]]) -> tuple[int, str] | None:
         """設置で色ぷよが1個しか増えず、その列が12段目まで埋まっていれば、組ぷよのもう一方がある13段目の (列, 色)。
         推定できなければ None。"""
-        if self._last_placed_pair is None:
+        # 出現を見る前は、置いたのは操作中の組ぷよ
+        pair = self._last_placed_pair if self.settling or self.current_pair is None else self.current_pair
+        if pair is None:
             return None
         added = [
             (r, c)
@@ -1442,7 +1577,7 @@ class PlayerTracker:
         r, c = added[0]
         if r != 1 or settled[0][c] != EMPTY:
             return None
-        child, axis = self._last_placed_pair
+        child, axis = pair
         visible = settled[r][c]
         # 回転なしの縦置きなら下が軸・上が子。見えている方と違う色を13段目とみなす
         # (同色なら同じ色)
@@ -1515,7 +1650,7 @@ class PlayerTracker:
         """取り込み前の観測盤面に、読めない13段目のぷよを補った写し(記憶は変えない)。記憶している13段目と、直前に置いた
         組ぷよの片方だけが12段目に見える時の13段目を足す(取り込みの _apply_hidden・_infer_hidden_placement と同じ推定)。
         取り込みを待たずに考える時に使う。"""
-        out = self._with_hidden(board)
+        out = self._with_pending_hidden(self._with_hidden(board), current=True)
         cell = self._hidden_placement_cell(out)
         if cell is None:
             return out
@@ -1537,6 +1672,19 @@ class PlayerTracker:
 
     def _take_in(self, snap: Snapshot, settled: list[list[str]], events: list[TrackerEvent], reason: str) -> None:
         self._spawned_in_chain = False
+        if not self.chain_active:
+            # 置いた手の13段目のぷよを記憶に移す。おじゃまの推定(_infer_hidden_garbage)より先に入れる
+            # (2026-12-19: おじゃまと一緒に取り込んだ時、13段目の赤をおじゃまと推定し、8連鎖 24,600点を 23,540点と再現した)
+            base = self._with_hidden(settled)
+            for c in range(COLS):
+                if settled[1][c] == EMPTY:
+                    self._hidden[c] = EMPTY
+            full = self._with_pending_hidden(base)
+            for c in range(COLS):
+                if base[0][c] == EMPTY and full[0][c] != EMPTY:
+                    self._hidden[c] = full[0][c]
+            settled = full
+        self._pending_hidden = []
         if reason == "expected":
             # 期待盤面には13段目が含まれているので、その内容を記憶に引き継ぐ。
             # ただし期待盤面で空の13段目でも、記憶にあるもの(推定した13段目のおじゃまなど)は残す。設置で13段目のものは
@@ -1621,6 +1769,7 @@ class PlayerTracker:
         if placed_initial and self.next1 is not None:
             # 開始時に推定した組ぷよが置かれた: ネクスト枠が変わっていなくても手番を進める
             # (枠が変わっていれば _update_next が先に進めているので、ここには来ない)
+            self._note_placement()
             self._last_placed_pair = self.current_pair
             self.current_pair = self.next1
             old_next2 = self.next2

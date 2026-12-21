@@ -57,6 +57,7 @@ from ...ui.screen_map import dpr_of, native_rect, screen_of_rect, to_logical_rec
 from .vision.banner_detector import AllClearBannerDetector  # noqa: E402
 from .vision.board_reader import cells_to_text, read_board, read_next  # noqa: E402
 from .vision.color_mapper import ColorMapper  # noqa: E402
+from .engine.chain_infer import totals_fit  # noqa: E402
 from .chain_score import ChainCount, ChainScoreCounter  # noqa: E402
 from .vision.score_reader import ScoreReader  # noqa: E402
 
@@ -838,6 +839,8 @@ class AssistWorker(QtCore.QThread):
                         f"           確定盤面:\n{_indent(cells_to_text(tr.settled))}"
                     )
             me = self.trackers["self"]
+            for who in players:
+                self._refine_chain(who)
             self._update_score(t, frame_bgr, players, origin)
             # 着弾量の保持は「予告が見えている間」だけ。相手の連鎖が終わって予告も無い状態が続いたら
             # (自分の攻撃で相殺し切った等)解除する
@@ -1114,6 +1117,7 @@ class AssistWorker(QtCore.QThread):
                 self._log(f"[{t:7.2f}s] {label}: {cs.steps}段目 {a}×{b}")
             elif event == "total" and cs is not None:
                 self._log(f"[{t:7.2f}s] {label}: 合計 {reading.total:,}(連鎖の点数 ここまで {cs.actual:,}点・{cs.steps}段)")
+                self._refine_chain(who)  # 先に逆算する(決まれば「ここまで」の点数に切り替えない)
                 self._show_chain_score(who, cs, final=False)
 
     def _show_chain_score(self, who: str, cs: ChainCount, final: bool) -> None:
@@ -1135,7 +1139,9 @@ class AssistWorker(QtCore.QThread):
                 self._self_fire_end = end
             else:
                 self._enemy_fire_end = end
-        elif fire[2] and actual > 0 and (fire[1] == 0 or cs.live or actual > fire[1] or cs.score_steps > fire[0]):
+        elif fire[2] and actual > 0 and (
+            fire[1] == 0 or cs.live or actual > fire[1] or cs.score_steps > fire[0] or self._replay_missed(who, cs)
+        ):
             # 再現が無い・打ち切った・外れていた(ゲームの点数か段数が再現を超えた)連鎖: 点数表示で数えた「ここまで」の
             # 点数と段数を出し、以後も点数表示で更新する(2026-12-12: 再現 1連鎖 40点の連鎖が7連鎖だった)
             cs.live = True
@@ -1149,6 +1155,43 @@ class AssistWorker(QtCore.QThread):
         data = self._last_data
         if data is not None:
             self._last_data = replace(data, self_firing=fire) if who == "self" else replace(data, enemy_firing=fire)
+            self.draw_data_ready.emit(self._last_data)
+
+    def _replay_missed(self, who: str, cs: ChainCount) -> bool:
+        """ゲームの点数が、再現した連鎖のどの段の合計とも合わないことが2段続いたか(再現が外れていて、逆算でも決まらない)。
+        1段目の食い違いでは変えない: 次の段までに逆算(_refine_chain)で決まることが多く、値が何度も変わるのを避ける。
+        途中で区切られた連鎖の続きは、再現が続きの段だけなので比べない。"""
+        exp = self.trackers[who].chain_expected
+        if exp is None or not exp.step_totals or cs.resumed or cs.replay is not None:
+            return False
+        return len(cs.totals) >= 2 and not any(totals_fit(exp.step_totals, [t]) for t in cs.totals[-2:])
+
+    def _refine_chain(self, who: str) -> None:
+        """連鎖中に見えた盤面とゲームの点数から連鎖全体を逆算し、決まったら最後までの連鎖数・点数を出す。"""
+        tr = self.trackers[who]
+        cs = self._scores[who].chain
+        fire = self._self_fire if who == "self" else self._enemy_fire
+        if not tr.chain_active or fire is None or not fire[2]:
+            return
+        if cs is not None and (cs.resumed or cs.replay is not None):
+            return  # 途中で区切られた連鎖の続き・終わりを見た連鎖の値は、連鎖全体の値を別に持っている
+        if not tr.refine_chain(list(cs.totals) if cs is not None else []):
+            return
+        exp = tr.chain_expected
+        self._log(f"[{self._now or 0.0:7.2f}s] {who:5s} 連鎖を逆算: {fire[0]}連鎖 {fire[1]:,}点 → {exp.steps}連鎖 {exp.score:,}点"
+                  f"(見えた盤面 {len(tr.chain_seen)}枚・点数 {len(cs.totals) if cs is not None else 0}段)")
+        if cs is not None:
+            cs.live = False  # 「ここまで」の点数をやめて、決まった値を出す
+        fixed = (exp.steps, exp.score, True)
+        if fixed == fire:
+            return
+        if who == "self":
+            self._self_fire = fixed
+        else:
+            self._enemy_fire = fixed
+        data = self._last_data
+        if data is not None:
+            self._last_data = replace(data, self_firing=fixed) if who == "self" else replace(data, enemy_firing=fixed)
             self.draw_data_ready.emit(self._last_data)
 
     def _close_chain_score(self, who: str, why: str) -> None:
@@ -1181,8 +1224,10 @@ class AssistWorker(QtCore.QThread):
         if fire is None or not fire[2]:
             return
         counted = self._scores["self"].chain
-        if counted is not None and counted.live:
-            return  # 点数表示で数えた点数と段数を出している(観測の段数で上書きしない)
+        if counted is not None and (counted.live or fire[1] > 0):
+            # 点数表示で数えている: 再現が外れていれば点数表示と逆算の側で分かるので、観測の段数で上書きしない
+            # (観測は1段を2段と数えることがある。2026-12-19: 1連鎖 100点を連鎖中に「2連鎖」と出した)
+            return
         exp = me.chain_expected
         if exp is not None and me.chain_steps <= exp.steps:
             return  # 再現どおりに進んでいる
@@ -1358,6 +1403,8 @@ class AssistWorker(QtCore.QThread):
             c, s, k = move.plan_chain
             data.plan_text = f"構想: {c}連鎖 {s:,}点 @{k}"
         self._last_data = data
+        # 13段目は画面で読めないので、提案の置き場所を追跡に渡す(相方が提案どおりに見えた時だけ使われる)
+        me.set_placement_hint(me.current_pair, {move.axis_cell: axis_color, move.child_cell: child_color})
         self._on_move(me, move)
         if next_move is not None and me.next1 is not None:
             data.next_axis_cell = next_move.axis_cell

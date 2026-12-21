@@ -207,7 +207,7 @@ class TrackerFlowTest(unittest.TestCase):
 
     def test_top_fire_chain_is_reproduced_with_score(self) -> None:
         # 置いた直後の盤面(13段目を補ったもの)を引き金込みの盤面として覚え、消え始めたらそこから点数を再現する
-        from uedock.games.puyo.engine.chain_sim import _drop, simulate_chain
+        from uedock.games.puyo.engine.chain_sim import drop as _drop, simulate_chain
 
         f = Feeder()
         base = grid(self.TOP_FIRE_BASE)
@@ -1720,6 +1720,105 @@ class HiddenRowChainTest(unittest.TestCase):
         self.assertIn("chain_end", f.kinds())
         self.assertEqual(tr.settled, after)
         self.assertEqual(tr._hidden, [E] * COLS)
+
+
+class HiddenPlacementTest(unittest.TestCase):
+    """2026-12-19 の実機ログ(debug_log_20261219_163355・160652)で、幽霊連鎖の点数・連鎖数を誤った場面"""
+
+    def _snap(self, board: list[list[str]], t: float = 20.0) -> Snapshot:
+        return Snapshot(t, board, (R, B), (R, G), 0)
+
+    def test_hidden_puyo_is_not_taken_for_garbage(self) -> None:
+        # turn=17: (紫, 赤)を5列目の12・13段目に置き、同時におじゃまが降った。13段目の赤をおじゃまと推定していた
+        before = top_down(["......", ".....#", "....##", "....BR", ".#..GG", ".#..PR", ".B..P#", ".B.#PR", "#B#P#R", "BRPBGG", "RR##RG", "##BGGR", "BRBBGR"])
+        after = top_down(["......", "....P#", "....##", ".#..BR", ".#..GG", ".#..PR", ".B.#P#", "#B##PR", "#B#P#R", "BRPBGG", "RR##RG", "##BGGR", "BRBBGR"])
+        tr = PlayerTracker()
+        tr.settled, tr.current_pair = before, (P, R)
+        tr.set_placement_hint((P, R), {(0, 4): R, (1, 4): P})
+        self.assertEqual(tr.with_invisible(after)[0][4], R, "取り込み前の盤面")
+        tr._note_placement()
+        tr._last_placed_pair, tr.current_pair, tr.settling = (P, R), (R, B), True
+        tr._incoming_garbage, tr._incoming_garbage_t = 8, 20.0
+        tr._take_in(self._snap(after), [row[:] for row in after], [], "expected")
+        self.assertEqual(tr.settled[0][4], R)
+        self.assertEqual(tr._hidden[4], R)
+
+    def test_hidden_puyo_survives_until_a_late_take_in(self) -> None:
+        # 160652 turn=39: (赤, 紫)の紫が13段目に入り、取り込む前に次の(青, 青)まで置かれた
+        base = grid(["...RG."] * 10 + ["...RR."])
+        after = [row[:] for row in base]
+        after[1][4], after[12][0], after[11][0] = R, B, B
+        tr = PlayerTracker()
+        tr.settled, tr.current_pair = base, (R, P)
+        tr.set_placement_hint((R, P), {(0, 4): P, (1, 4): R})
+        tr._note_placement()
+        tr.current_pair = (B, B)
+        tr._note_placement()  # 古い手がかりは使わない
+        self.assertEqual(len(tr._pending_hidden), 1)
+        tr._last_placed_pair, tr.settling = (B, B), True
+        tr._take_in(self._snap(after), [row[:] for row in after], [], "stable")
+        self.assertEqual(tr.settled[0][4], P)
+        self.assertEqual(tr._pending_hidden, [])
+
+    def test_hint_is_ignored_when_the_pair_went_elsewhere(self) -> None:
+        base = grid(["....G."] * 11)
+        tr = PlayerTracker()
+        tr.settled, tr.current_pair = base, (R, P)
+        tr.set_placement_hint((R, P), {(0, 4): P, (1, 4): R})
+        seen = [row[:] for row in base]
+        seen[1][4], seen[12][0] = P, R  # 別の置き方(5列目の12段目は紫)
+        self.assertEqual(tr.with_invisible(seen)[0][4], E)
+
+    def test_one_unreadable_frame_does_not_erase_the_memory(self) -> None:
+        board = grid(["...G.."] * 12)
+        tr = PlayerTracker()
+        tr.settled, tr._hidden[3] = board, B
+        blank = [row[:] for row in board]
+        blank[1][3] = E
+        tr._apply_hidden(blank)
+        self.assertEqual(tr._apply_hidden(board)[0][3], B)
+        tr.chain_active = True  # 連鎖中は本当に落ちる
+        tr._apply_hidden(blank)
+        self.assertEqual(tr._hidden[3], E)
+
+    def test_flash_board_is_corrected_by_the_placement(self) -> None:
+        # turn=15: 点滅の直前の盤面で3個読み落とし、3連鎖 1,180点を 1連鎖 40点と再現した
+        from uedock.games.puyo.engine.chain_sim import simulate_chain
+
+        tr = PlayerTracker()
+        tr.settled = top_down(["......", "....Y.", "....B.", "....##", "....GP", "....GY", "...BGY", "..YYBB", "..##B#", "GG#PGG", "P#G#GB", "###YYB", "##BPPB"])
+        tr.current_pair, tr.settling = (P, G), False
+        tr.set_placement_hint((P, G), {(5, 3): G, (4, 3): P})
+        placed = [row[:] for row in tr.settled]
+        placed[5][3], placed[4][3] = G, P
+        seen = [row[:] for row in placed]
+        seen[1][4] = seen[2][4] = seen[4][5] = E
+        self.assertEqual(tr._correct_by_placement(seen), placed)
+        exp = simulate_chain(placed)
+        self.assertEqual((exp.steps, exp.score, exp.step_totals), (3, 1180, (40, 540, 1180)))  # ゲームの点数表示と同じ
+        # 別の列に置いた時(足りない列と余る列がある)は直さない
+        other = [row[:] for row in tr.settled]
+        other[8][0], other[7][0] = G, P
+        self.assertIs(tr._correct_by_placement(other), other)
+
+    def test_next2_misread_during_a_chain_is_not_a_spawn(self) -> None:
+        # turn=25: 再現6連鎖の2段目の後、ネクネクの(紫, 赤)を一瞬(紫, 黄)と読んで出現とし、連鎖を 2連鎖 360点で区切った
+        from types import SimpleNamespace
+
+        tr = PlayerTracker()
+        tr.turn, tr.current_pair, tr.next1, tr.next2 = 25, (G, R), (P, R), (P, R)
+        tr.chain_active, tr.chain_steps, tr.chain_expected = True, 1, SimpleNamespace(steps=6)
+        board = grid([])
+        t = 10.0
+        for n2, seconds in (((P, Y), 0.2), ((P, R), 0.2)):
+            for _ in range(int(seconds / 0.03)):
+                t += 0.03
+                tr._update_next(Snapshot(t, board, (P, R), n2, 0), [])
+        self.assertEqual(tr.turn, 25)
+        for _ in range(25):  # 続けて見えれば出現にする
+            t += 0.03
+            tr._update_next(Snapshot(t, board, (P, R), (P, Y), 0), [])
+        self.assertEqual(tr.turn, 26)
 
 
 class TestCarry(unittest.TestCase):
