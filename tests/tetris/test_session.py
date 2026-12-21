@@ -238,7 +238,7 @@ class RunTest(Base):
         self.assertTrue(s.is_running())
         # 終了ボタンは1つ(1P の側)。情報パネルは側ごとにあり、エンジンの名前が出る
         self.assertEqual([b.layout().count() > 0 for b in s.badges.values()], [True, False])
-        self.assertEqual(s.badges["1p"]._side, "1p_versus")
+        self.assertEqual(s.badges["1p"]._side, "1p")
         s.stop()
         self.assertFalse(s.is_running())
         self.assertEqual((one.stopped, two.stopped), (1, 1))

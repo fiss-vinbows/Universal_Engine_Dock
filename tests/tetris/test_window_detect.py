@@ -124,6 +124,39 @@ class TestBadgePlacement(unittest.TestCase):
         finally:
             badge.close()
 
+    def test_bar_matches_puyo(self) -> None:
+        """上のバーは、1P・2P のどちらの側でも、ぷよのバーと同じ位置・大きさ・並びになる。"""
+        from uedock.capture.game_window import GameWindow as Window
+        from uedock.games.puyo import worker as puyo
+        from uedock.games.tetris import worker as app
+        from uedock.ui.screen_map import screen_of_rect, to_logical_rect
+
+        bar = (212, 192, 2564, 45)
+        sides = ["1p", "2p"]
+        expected = puyo.ControlBadge(lambda: None, anchor=to_logical_rect(*bar, screen_of_rect(*bar)))
+        self.addCleanup(expected.close)
+        expected.add_status_labels(sides)
+        expected.show()
+        expected.add_widget(QtWidgets.QPushButton("部品"))
+        QtWidgets.QApplication.processEvents()
+
+        def shape(badge) -> list:  # noqa: ANN001
+            layout = badge.layout()
+            return [layout.itemAt(i).widget().geometry().getRect() for i in range(layout.count())]
+
+        for side in sides:
+            with self.subTest(side=side), patch.object(app, "title_bar_rect", return_value=bar):
+                badge = app.ControlBadge(on_stop=lambda: None, side=side)
+                self.addCleanup(badge.close)
+                app.attach_uptime(badge)
+                app.attach_fps(badge, sides)
+                badge.layout().addWidget(QtWidgets.QPushButton("部品"))
+                badge.place(Window(5, "PuyoPuyoTetris2", 214, 237, 2560, 1440))
+                badge.show()
+                QtWidgets.QApplication.processEvents()
+                self.assertEqual(badge.geometry().getRect(), expected.geometry().getRect())
+                self.assertEqual(shape(badge), shape(expected))
+
     def test_info_beside_the_board_like_pba(self) -> None:
         # 情報パネルは自分の盤面の外側(1P は左、2P は右)に、
         # 下端を盤面の下端に揃えて置く

@@ -140,8 +140,7 @@ class TetrisAssistSession(QtCore.QObject):
 
             # 終了ボタンは1つでよい(止める処理は共通)。ほかのゲームモードが出している時(primary でない)と、2つ目の側では出さない
             first = index == 0
-            badge_side = "2p" if side == "2p" else ("1p_versus" if "2p" in sides else "1p")
-            badge = ControlBadge(on_stop=self.stop, side=badge_side, show_stop=first and self.request.primary)
+            badge = ControlBadge(on_stop=self.stop, side="2p" if side == "2p" else "1p", show_stop=first and self.request.primary)
             if first and self.request.primary:
                 attach_uptime(badge)
                 self._fps_label = attach_fps(badge, sides)

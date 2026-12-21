@@ -1795,7 +1795,10 @@ class OverlayWindow(QtWidgets.QWidget):
 
 
 # 止めるボタンの見た目
-STOP_BUTTON_STYLE = "QPushButton { color: white; background: #111; font-weight: bold; border: 1px solid #555; padding: 2px 14px; }"
+STOP_BUTTON_STYLE = (  # ぷよの上のバーと同じ見た目
+    "QPushButton { color: white; background: #111; font-weight: bold; border: 1px solid #555; padding: 2px 14px; }"
+    "QPushButton:hover { background: #333; }"
+)
 
 
 # 情報パネル。ぷよの情報パネルに近づける: 自分の盤面の外側(1P は左、2P は右)に下端を
@@ -2073,7 +2076,7 @@ def place_badge(stop_widget: QtWidgets.QWidget, info: QtWidgets.QWidget, game_wi
     stop_widget.adjustSize()
     info.adjustSize()
     bar = title_bar_rect(game_window.hwnd) if game_window is not None else None
-    two_p = side == "2p"  # ローカル対戦の 2P: 1P のボタン・パネルと重ならないよう右にずらす
+    two_p = side == "2p"  # ローカル対戦の 2P: 情報パネルを 1P と重ならないよう右に置く
     if calibration is not None:
         game_screen = screen_of_rect(calibration.board_origin_x, calibration.board_origin_y, calibration.board_width, calibration.board_height)
     elif game_window is not None:
@@ -2086,18 +2089,11 @@ def place_badge(stop_widget: QtWidgets.QWidget, info: QtWidgets.QWidget, game_wi
         return to_logical(x, y, game_screen)
 
     if bar is not None:
-        left, top, width, height = bar
-        bar_screen = screen_of_rect(left, top, width, height)
-        stop_widget.setFixedHeight(max(20, round(height / dpr_of(bar_screen))))
-        center, bar_top = to_logical(left + width / 2, top, bar_screen)
-        # ボタンが増えたので、2P がいる時の 1P は中央の左に寄せて 2P と重ねない
-        if two_p:
-            x = round(center) + 8
-        elif side == "1p_versus":
-            x = round(center) - 8 - stop_widget.width()
-        else:
-            x = round(center - stop_widget.width() / 2)
-        stop_widget.move(x, round(bar_top))
+        bar_rect = to_logical_rect(*bar, screen_of_rect(*bar))
+        stop_widget.setFixedHeight(max(24, bar_rect.height()))
+        # 部品が並ぶのは終了ボタンを出す1つのバーだけなので、1P・2P のどちらでも中央に置く(ぷよのバーと同じ位置)
+        stop_widget.move(bar_rect.x() + (bar_rect.width() - stop_widget.width()) // 2,
+                         bar_rect.y() + (bar_rect.height() - stop_widget.height()) // 2)
     else:
         screen = QtWidgets.QApplication.primaryScreen().geometry()
         stop_widget.move(screen.width() - stop_widget.width() - 20, 20)
@@ -2185,7 +2181,7 @@ class ControlBadge(QtWidgets.QWidget):
 
     def __init__(self, on_stop, side: str = "1p", show_stop: bool = True) -> None:  # noqa: ANN001
         super().__init__()
-        self._side = side  # 2P の時はボタン・情報パネルを 1P と重ならない位置に置く
+        self._side = side  # 2P の時は情報パネルを 1P と重ならない位置に置く
         self.setWindowFlags(
             QtCore.Qt.WindowType.FramelessWindowHint
             | QtCore.Qt.WindowType.WindowStaysOnTopHint
@@ -2202,7 +2198,7 @@ class ControlBadge(QtWidgets.QWidget):
 
         self.setProperty(OBS_SKIP_PROPERTY, True)  # 上のバー(終了ボタン)は OBS 出力に出さない。情報パネルは出す
         layout = QtWidgets.QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(2, 0, 2, 0)  # ぷよの上のバーと同じ
         stop_btn = QtWidgets.QPushButton("支援モードを終了")
         stop_btn.setStyleSheet(STOP_BUTTON_STYLE)
         stop_btn.clicked.connect(on_stop)
