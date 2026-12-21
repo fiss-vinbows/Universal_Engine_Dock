@@ -152,6 +152,20 @@ This section describes the part the dock actually uses.
 
 The line of play after the next move is an extension that TBP does not have (`plan`), so the original Cold Clear 2 does not show it. The next move is shown the same way.
 
+### Using lemon-tea-2
+
+[lemon-tea-2](https://github.com/citrus610/lemon-tea-2) (MIT License) does not work as it is.
+The bundled "TBP engines" plugin has a `build.bat` that builds a working version on your PC.
+
+1. Install the compiler in PowerShell (about 1 GB)
+
+   ```powershell
+   winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+   ```
+
+2. Double-click `plugins/tbp_engines/lemon-tea-2/build.bat`. It downloads the source, builds it and checks that it answers (messages are in Japanese; the last line in green means success)
+3. Restart the dock and choose `lemon-tea-2`. You do not need "Register engines…"
+
 ### Flow
 
 ```

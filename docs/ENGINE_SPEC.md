@@ -153,6 +153,12 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 
 2手目以降の読み筋は、TBP に無い独自の拡張(`plan`)なので、配布元のままの Cold Clear 2 では出ません。次の一手は同じように出ます。
 
+### lemon-tea-2 を使う
+
+[lemon-tea-2](https://github.com/citrus610/lemon-tea-2)(MIT License)は、配布元のままでは動きません。
+標準プラグイン「TBP エンジン」に、自分の PC で動く形に組み立てる `build.bat` が入っています([手順](../plugins/tbp_engines/lemon-tea-2/README.md))。
+組み立てて起動し直すと一覧に出るので、「エンジンの登録…」での追加は要りません。
+
 ### 流れ
 
 ```

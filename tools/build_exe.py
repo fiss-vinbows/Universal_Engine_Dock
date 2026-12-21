@@ -176,8 +176,14 @@ def mask_home_path(exe: Path) -> None:
     exe.write_bytes(data)
 
 
+# プラグインのフォルダにあっても配布物に入れないもの。手元で組み立てたエンジンの exe と、その時に取得した配布元のソース
+# (plugins/tbp_engines。利用者が自分の PC で組み立てるもので、組み立てた PC の CPU に合わせてあるため)
+PLUGIN_IGNORE = ("__pycache__", ".gitignore", "upstream", "*.exe", "*.zip")
+
+
 def copy_distributable_plugins(source: Path, target: Path) -> list[str]:
-    """配布してよいプラグイン(distributable=True)だけを写す。フォルダの中に1つでも配布しないものがあればフォルダごと写さない。"""
+    """配布してよいプラグイン(distributable=True)だけを写す。フォルダの中に1つでも配布しないものがあればフォルダごと写さない。
+    プラグインの中のものでも、PLUGIN_IGNORE は写さない。"""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from uedock.plugin_loader import discover_folders
@@ -193,7 +199,7 @@ def copy_distributable_plugins(source: Path, target: Path) -> list[str]:
     copied = []
     for folder, plugins in sorted(by_folder.items()):
         if all(p.distributable for p in plugins):
-            shutil.copytree(folder, target / folder.name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(folder, target / folder.name, ignore=shutil.ignore_patterns(*PLUGIN_IGNORE))
             copied += [p.id for p in plugins]
     print(f"配布するプラグイン: {copied or 'なし'}")
     return copied

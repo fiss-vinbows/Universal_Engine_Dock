@@ -97,6 +97,22 @@ class TestPluginLoader(unittest.TestCase):
         self.assertEqual([p.id for p in PluginManager.load().plugins], ["a", "b"])
 
 
+    def test_distribution_leaves_out_locally_built_engines(self) -> None:
+        """手元で組み立てたエンジンの exe と配布元のソースは、プラグインを配布物に入れる時に写さない。"""
+        from tools.build_exe import copy_distributable_plugins
+
+        folder = write_plugin("engines_plugin", """
+            from uedock.plugin_api import Plugin
+            PLUGIN = Plugin(id="engines_plugin", name="エンジン")
+        """)
+        (folder / "bot" / "upstream").mkdir(parents=True)
+        for name in ("README.md", "build.bat", "bot.exe", "bot-source.zip", "upstream/bot.cpp"):
+            (folder / "bot" / name).write_text("x", encoding="utf-8")
+        target = plugin_dir().parent / "dist_plugins"
+        self.assertEqual(copy_distributable_plugins(plugin_dir(), target), ["engines_plugin"])
+        files = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
+        self.assertEqual(files, {"engines_plugin/plugin.py", "engines_plugin/bot/README.md", "engines_plugin/bot/build.bat"})
+
     def test_changes_on_disk_after_loading(self) -> None:
         """読み込んだ後に足した・書き換えた・消したプラグインに気づく(再起動を勧めるため)。"""
         import os
