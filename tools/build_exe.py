@@ -51,6 +51,8 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "edge.toml", "kasugai/edge.toml"),
     # 打ち方 noel の重み(KasugAI v1.2.2 Noel = Edge + C4W の安全度・開幕の見通し・井戸とテトリスの先延ばしの評価。2026-12-16)
     (WORK / "TetrisAI" / "config" / "weights" / "noel.toml", "kasugai/noel.toml"),
+    # 打ち方 birds の重み(KasugAI v1.2.3 Birds = Noel + 中盤でも C4W を組み直す仕組みなど。2026-12-19)
+    (WORK / "TetrisAI" / "config" / "weights" / "birds.toml", "kasugai/birds.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
     # tetris_c3.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
