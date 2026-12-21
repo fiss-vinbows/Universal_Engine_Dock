@@ -204,6 +204,33 @@ class MainWindowTest(unittest.TestCase):
         box.game_combo.setCurrentIndex(box.game_combo.findData("tetris"))
         self.assertIsNone(box._panel)
 
+    def test_about_shows_version_and_github(self) -> None:
+        from uedock.ui import about_dialog
+        from uedock.version import GITHUB_URL, RELEASES_URL, VERSION
+
+        window, _started = self.make()
+        with patch.object(main_window, "AboutDialog") as shown:
+            window.about_btn.click()
+        shown.return_value.exec.assert_called_once()
+        dialog = about_dialog.AboutDialog()
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn(VERSION, dialog.version_label.text())
+        self.assertIn(GITHUB_URL, dialog.url_label.text())
+        with patch.object(about_dialog.QtGui.QDesktopServices, "openUrl") as opened:
+            dialog.github_btn.click()
+            dialog.releases_btn.click()
+            dialog.url_label.linkActivated.emit(GITHUB_URL)
+        self.assertEqual([c.args[0].toString() for c in opened.call_args_list], [GITHUB_URL, RELEASES_URL, GITHUB_URL])
+
+    def test_distribution_version_matches_the_screen(self) -> None:
+        from tools.build_exe import check_version
+        from uedock.version import VERSION
+
+        check_version(VERSION)
+        check_version("dev")
+        with self.assertRaises(SystemExit):
+            check_version("0.0.0")
+
     def test_initial_size(self) -> None:
         window, _ = self.make()
         self.assertEqual((window.width(), window.height()), main_window.INITIAL_SIZE)

@@ -54,6 +54,15 @@ ENTRIES: dict[str, str] = {
     '支援モード開始': 'Start assist mode',
     'エンジンの登録…': 'Register engines…',
     'プラグイン…': 'Plugins…',
+    # バージョン情報(uedock/ui/about_dialog.py)
+    'バージョン情報…': 'About…',
+    'バージョン情報': 'About',
+    '使っている版の番号と、GitHub のページを出します': 'Shows the version you are using and the GitHub page',
+    'バージョン {}': 'Version {}',
+    'ライセンス: GPL v3(同梱するもののライセンス文は licenses/ にあります)\n非公式のファンツールで、株式会社セガおよび The Tetris Company とは関係ありません。': 'License: GPL v3 (licenses of the bundled software are in licenses/)\nThis is an unofficial fan-made tool and is not affiliated with SEGA or The Tetris Company.',
+    'GitHub を開く': 'Open GitHub',
+    '新しい版を確かめる': 'Check for new versions',
+    'GitHub のリリースのページをブラウザで開きます': 'Opens the GitHub releases page in your browser',
     # ゲームのキー設定(uedock/game_keys.py・uedock/ui/game_keys_dialog.py)
     'ゲームのキー設定…': 'Game key settings…',
     'ゲームのキー設定': 'Game key settings',

@@ -4,7 +4,7 @@
 - 対戦モード(1P・2P)・一人用モードのタブと、サイドごとの「ゲーム種別 → 思考エンジン → ゲームモードの設定」
 - 支援モードの開始・終了(中身は各ゲームモードの start_assist)
 - シミュレーターのボタン(各ゲームモードが登録したもの)
-- エンジンの登録・プラグイン
+- エンジンの登録・プラグイン・バージョン情報
 - OBS 出力(OBS 出力プラグインが有効な時だけ。uedock/obs_output.py)
 - 録画(録画プラグインが有効な時だけ。uedock/recording.py)
 - プラグインの拡張(uedock/extension.py)が足す項目と、支援モードの前後の処理
@@ -50,6 +50,7 @@ from ..recording import (
 )
 from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY, FEATURE_RECORDING, FEATURE_VIRTUAL_CONTROLLER
 from ..plugin_loader import PluginManager, save_disabled, save_extra_dirs, set_current
+from .about_dialog import AboutDialog
 from .engine_dialog import EngineRegistryDialog
 from .game_keys_dialog import GameKeysDialog
 from .obs_dialog import ObsGuideDialog
@@ -384,7 +385,13 @@ class MainWindow(QtWidgets.QWidget):
         row.addWidget(self.game_keys_btn)
         row.addStretch(1)
         self._tool_layout = row  # プラグインの拡張が足すボタンの置き場(add_tool_widget)
-        root.addLayout(row)
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.addLayout(row, 1)
+        self.about_btn = QtWidgets.QPushButton("バージョン情報…")
+        self.about_btn.setToolTip("使っている版の番号と、GitHub のページを出します")
+        self.about_btn.clicked.connect(self._open_about)
+        bottom.addWidget(self.about_btn)
+        root.addLayout(bottom)
 
         self._poll = QtCore.QTimer(self)
         self._poll.setInterval(SESSION_POLL_MS)
@@ -760,6 +767,9 @@ class MainWindow(QtWidgets.QWidget):
             self.registry.bundled = list(dict.fromkeys(self.registry.bundled + sorted(dialog.restored)))
             self.registry.save()
             self._refresh_sides()
+
+    def _open_about(self) -> None:
+        AboutDialog(self).exec()
 
     def _open_game_keys(self) -> None:
         GameKeysDialog(self).exec()

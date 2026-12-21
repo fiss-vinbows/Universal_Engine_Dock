@@ -101,7 +101,7 @@ To load a plugin kept outside the Universal Engine Dock folder, choose its folde
 | It is slow | For Puyo, reduce "CPU use" or turn on "Lower the engine's priority" |
 | It crashes | See `crash_log.txt` in the same folder as the exe |
 
-When you report a problem, turn on "Write recognition results and suggestions to a log (debug_logs/)" and reproduce it. A record is left in `debug_logs/`.
+When you report a problem, include the version shown in "About…". Turn on "Write recognition results and suggestions to a log (debug_logs/)" and reproduce it. A record is left in `debug_logs/`.
 **The log may contain screenshots, so look through it before giving it to anyone.**
 
 ## 5. Updating and removing

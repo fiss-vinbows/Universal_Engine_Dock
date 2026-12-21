@@ -97,6 +97,16 @@ def check_engines() -> None:
         sys.exit("同梱する思考エンジンなどが見つかりません(並べて置いたリポジトリでビルドしてください):\n  " + "\n  ".join(missing))
 
 
+def check_version(version: str) -> None:
+    """配布物の版が、「バージョン情報」の画面に出る版(uedock/version.py)と同じか確かめる。試しに作る dev は比べない。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from uedock.version import VERSION
+
+    if version not in ("dev", VERSION):
+        sys.exit(f"版が食い違っています: 作る版 {version} / uedock/version.py {VERSION}")
+
+
 def check_bootloader() -> None:
     """PyInstaller の起動部分が、付属のままではなく手元でビルドしたものか確かめる(誤検知を減らすため。冒頭の説明)。"""
     name = "PyInstaller/bootloader/Windows-64bit-intel/runw.exe"
@@ -257,6 +267,7 @@ def make_zip(version: str) -> Path:
 
 def main() -> None:
     version = sys.argv[1] if len(sys.argv) > 1 else "dev"
+    check_version(version)
     check_engines()
     check_bootloader()
     # venv の pyinstaller.exe(起動用の exe)は作った時の python.exe の場所を持つので、フォルダを動かすと動かない。
