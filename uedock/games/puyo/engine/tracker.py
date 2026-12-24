@@ -730,7 +730,8 @@ class PlayerTracker:
             rest = iter(long)
             return all(x in rest for x in short)
 
-        lost = extra = 0
+        lost = extra = short = 0
+        cut_only = True  # 欠けた列がどれも、下から続いた所で途切れているか
         for c in range(COLS):
             seen = [board[r][c] for r in range(ROWS - 1, 0, -1) if board[r][c] != EMPTY]
             want = [placed[r][c] for r in range(ROWS - 1, 0, -1) if placed[r][c] != EMPTY]
@@ -738,7 +739,12 @@ class PlayerTracker:
                 return board
             lost += max(0, len(want) - len(seen))
             extra += max(0, len(seen) - len(want))
-        if (lost and extra) or lost + extra > FLASH_MAX_MISREAD:
+            if len(seen) < len(want):
+                short += 1
+                cut_only = cut_only and want[:len(seen)] == seen
+        # 読めないマスが1つあると、その上のぷよも「浮いている」として全部外れる(settle_cells)ので、途切れた列は1マスと数える
+        misread = short if cut_only and not extra else lost + extra
+        if (lost and extra) or misread > FLASH_MAX_MISREAD:
             return board
         return placed
 
@@ -1681,7 +1687,8 @@ class PlayerTracker:
                     self._hidden[c] = EMPTY
             full = self._with_pending_hidden(base)
             for c in range(COLS):
-                if base[0][c] == EMPTY and full[0][c] != EMPTY:
+                # 観測には _apply_hidden がもう重ねていることがあるので、「まだ空なら」ではなく、あるものをそのまま覚える
+                if full[0][c] != EMPTY:
                     self._hidden[c] = full[0][c]
             settled = full
         self._pending_hidden = []

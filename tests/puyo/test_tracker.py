@@ -1820,6 +1820,48 @@ class HiddenPlacementTest(unittest.TestCase):
             tr._update_next(Snapshot(t, board, (P, R), (P, Y), 0), [])
         self.assertEqual(tr.turn, 26)
 
+    def test_one_unread_cell_does_not_cut_the_column(self) -> None:
+        # 2026-12-24 turn=53: 消える赤5個の隣のおじゃま1マスが読めず、その上の5個も浮いているとして外れて 41個が35個になった。
+        # 6連鎖を 1連鎖 100点と再現した
+        from uedock.games.puyo.engine.chain_sim import simulate_chain
+
+        tr = PlayerTracker()
+        tr.settled = top_down(["......", "....PB", "....YY", "....BR", "....R#", "..R.##", "..PR#P", "..PYRP", "..RBYY", "..PP#P", "..P#BB", "..R#YB", "..RRBP"])
+        tr.current_pair, tr.settling = (R, R), False
+        tr.set_placement_hint((R, R), {(12, 1): R, (11, 1): R})
+        placed = [row[:] for row in tr.settled]
+        placed[12][1] = placed[11][1] = R
+        seen = [row[:] for row in placed]
+        seen[11][3] = E
+        seen = settle_cells(seen)
+        self.assertEqual((count_puyos(placed), count_puyos(seen)), (41, 35))
+        self.assertEqual(simulate_chain(seen).score, 100)
+        self.assertEqual(tr._correct_by_placement(seen), placed)
+        self.assertEqual(simulate_chain(placed).step_totals, (100, 420, 1060, 2340, 5640, 10540))
+        # 5列とも途切れている時は、読み落としとはみなさない
+        floor = [[E] * COLS for _ in range(ROWS - 1)] + [placed[12][:]]
+        self.assertIs(tr._correct_by_placement(floor), floor)
+
+    def test_hidden_puyo_is_remembered_after_the_take_in(self) -> None:
+        # 2026-12-24 turn=47〜49: (青, 青)の上の青が13段目に入った。取り込んだ盤面には入ったが記憶に入らず、次の手で消えた
+        base = top_down(["......", "......", ".....Y", ".....R", ".....#", "....##", "....#P", "...YRP", "...BYY", "...P#P", "..P#BB", "..R#YB", "..RRBP"])
+        f = Feeder()
+        f.begin(base, (B, B), (B, R), (P, R))
+        f.feed(base, (B, R), (P, R), frames=3)
+        f.tracker.set_placement_hint((B, B), {(1, 5): B, (0, 5): B})
+        board = [row[:] for row in base]
+        board[1][5] = B  # 13段目の青は画面に見えない
+        f.feed(board, (B, R), (P, R), frames=3)
+        f.feed(board, (P, R), (P, P), frames=6)
+        self.assertEqual(f.tracker.settled[0][5], B)
+        self.assertEqual(f.tracker._hidden[5], B)
+        f.tracker.set_placement_hint((B, R), {(4, 4): R, (3, 4): B})
+        board[4][4], board[3][4] = R, B
+        f.feed(board, (P, R), (P, P), frames=3)
+        f.feed(board, (P, P), (R, R), frames=20)
+        self.assertEqual(f.tracker.settled[0][5], B, "次の手の取り込みで13段目の青を忘れた")
+        self.assertIn("puyos=32 (simple)", [e.detail for e in f.events if e.kind == "turn_ready"][-1])
+
 
 class TestCarry(unittest.TestCase):
     """攻撃の端数点"""
