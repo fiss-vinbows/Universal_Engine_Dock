@@ -47,8 +47,9 @@ from uedock.games.tetris.education import ren_stack
 from uedock.games.tetris.education.ren_search import find_ren_plan
 from uedock.games.tetris.education.pc_process import PcSearchProcess
 from uedock.games.tetris.education.pc_search import TIMEOUT, PCStep, find_perfect_clear, has_tetris
+from uedock.games.tetris.education.reading import UNKNOWN, LineReplay, PlannedMove, Reading, build_reading
 from uedock.games.tetris.education.six_three import WELL_COL, best_move
-from uedock.games.tetris.engine.srs_reach import difficulty_mark, find_path, find_path_min_soft
+from uedock.games.tetris.engine.srs_reach import difficulty_mark, find_path, find_path_min_soft, perform_path
 
 # CC2の結果を採用するまでの最短の思考時間(秒)。これより前に届いた浅い結果では
 # 固定しない(同じミノの間は提示を維持するので、最初の結果の質が大事)。
@@ -441,6 +442,16 @@ class Advisor:
     _prefetch_turn: object = None  # 先読みを始めた手番(同じ手番で二重に始めない)
     _odds_key: object = None  # 計算中・表示中の継続パフェの入力
     _pc_process: object = None  # パフェ探索の子プロセス(pc_process.PcSearchProcess。初めて探すときに作る)
+    # 読み筋(1手目から最終手まで)と狙いの根拠を作るか。画面の「読み筋」を表示している間だけ
+    reading_enabled: bool = False
+    _ai_plan: list = field(default_factory=list)  # エンジンの読み筋のうち、まだ確かめていない手(PlannedMove)
+    _ai_aim: str = ""  # エンジンが返した狙いの文(1手目の応答のもの)
+    _replay: LineReplay | None = None  # AIの読み筋を確かめている盤面
+    _replay_at: float | None = None  # 続きをエンジンに尋ねた時刻(尋ねていなければNone)
+    _replay_from: int = 0  # 今確かめている手順を受け取った時の手数
+    _replay_done: bool = False  # 最終手まで確かめた(または、これ以上続かない)
+    _reading: Reading | None = None
+    _reading_key: tuple | None = None  # _reading を作った時の手番と提示元
 
     def close(self) -> None:
         self._cancel_pc()
@@ -484,6 +495,7 @@ class Advisor:
             self._turn_key = key
             self._ai_rec = None
             self._requested_at = None
+            self._reset_reading()
             self._template_recs = self._compute_template_recs(state) if self.opener_enabled else {}
             self._pc_rec = None
             self._s63_rec = None
@@ -521,6 +533,8 @@ class Advisor:
                 self._start_engine(state, now)
             if self._ai_rec is None and self._requested_at is not None and now - self._requested_at >= MIN_THINK_SEC:
                 self._ai_rec = self._poll_engine(state)
+            if self.reading_enabled and self._ai_rec is not None:
+                self._extend_reading(state, now)
             return self._ai_rec
         return self._template_recs.get(self.active_id or "")
 
@@ -1322,7 +1336,15 @@ class Advisor:
         use_hold = move.use_hold and not state.hold_used
         cells = _to22(move.landing_cells)
         self.status = ""
-        path = find_path_min_soft(state, move.piece, cells)
+        moves = _planned_moves(move)
+        # HOLD済みの時は、エンジンに渡したHOLDが本物ではない(start_thinking参照)ので、2手目からは尋ね直す
+        # (狙いの文も、その本物ではないHOLDを使う手順のものなので使わない)
+        self._ai_plan = moves[:1] if state.hold_used else moves
+        self._ai_aim = "" if state.hold_used else move.aim or ""
+        # Tスピンの手は、最後の操作が回転になる手順を優先する(読み筋の説明と操作手順を合わせる)
+        path = find_path_min_soft(state, move.piece, cells, spin_entry=True) if moves[0].spin else None
+        if path is None:
+            path = find_path_min_soft(state, move.piece, cells)
         return Recommendation(
             piece=move.piece,
             use_hold=use_hold,
@@ -1332,6 +1354,90 @@ class Advisor:
             soft_sections=None if path is None else path[1],
             scope="この1手",
         )
+
+    # ---- 読み筋(1手目から最終手まで)と狙いの根拠 ----
+    def reading(self, state: GameState) -> Reading | None:
+        """今の提示(AI・パフェ・継続パフェ)の読み筋。ほかの提示元・まだ計算中ならNone。"""
+        if not self.reading_enabled or state.game_over:
+            return None
+        if self.active_id == AI_ID:
+            return self._reading if self._reading_key == (self._turn_key, AI_ID) else None
+        if self.active_id == PC_ID:
+            rec, plans = self._pc_rec, self._pc_plans
+        elif self.active_id == PC_ODDS_ID:
+            rec, plans = self._odds_rec, self._odds_plans
+        else:
+            return None
+        plan = plans.get(len(state.history))
+        if rec is None or not plan:
+            return None
+        key = (self._turn_key, self.active_id)
+        if key != self._reading_key:
+            inputs = self._pc_inputs(state)
+            self._reading_key, self._reading = key, None
+            if inputs is not None:
+                # パフェの最後の手は、まだ見えていないミノと入れ替えてHOLDのミノを置くことがある
+                replay = LineReplay(state, [*inputs[1], UNKNOWN])
+                for step in plan:
+                    if not replay.play(PlannedMove(step.piece, step.cells), prefer_hold=step.use_hold):
+                        break
+                self._reading = self._make_reading(state, replay)
+        return self._reading
+
+    def _reset_reading(self) -> None:
+        self._ai_plan, self._ai_aim = [], ""
+        self._replay, self._replay_at, self._replay_from, self._replay_done = None, None, 0, False
+        self._reading = self._reading_key = None
+
+    def _extend_reading(self, state: GameState, now: float) -> None:
+        """AIの読み筋を盤面で確かめ、見えているミノが残っていれば続きをエンジンに尋ねる。
+
+        画面を止めないよう、1回の呼び出しでは、1手を確かめるか、文章を作るかのどちらかだけをする。
+        """
+        if self._replay_done:
+            return
+        if self._replay is None:
+            self._replay = LineReplay(state, [state.current, *state.visible_next()])
+        replay = self._replay
+        if self._replay_at is not None:
+            if now - self._replay_at < MIN_THINK_SEC:
+                return
+            self._replay_at = None
+            try:
+                move = self._engine.poll_suggestion(replay.queue[0]) if self._engine is not None else None
+            except Exception as exc:  # noqa: BLE001
+                self._fail(exc)
+                move = None
+            self._ai_plan = [] if move is None else _planned_moves(move)
+            self._replay_from = len(replay.steps)
+        if self._ai_plan:
+            first = _prefer_older_same_piece(state, self._ai_rec) if not replay.steps else None
+            if not replay.play(self._ai_plan.pop(0), prefer_hold=first is not None and first.use_hold):
+                self._ai_plan = []  # 置けない手から先は使わない
+            return
+        if replay.finished or len(replay.steps) == self._replay_from or not self._ask_rest(replay, now):
+            self._replay_done = True
+        self._reading_key = (self._turn_key, AI_ID)
+        self._reading = self._make_reading(state, replay, self._ai_aim, pending=not self._replay_done)
+
+    def _ask_rest(self, replay: LineReplay, now: float) -> bool:
+        """読み筋の先の局面を渡して、残りの見えているミノの置き方を尋ねる。"""
+        if self._engine is None:
+            return False
+        try:
+            self._engine.start_thinking(
+                board_state_for_engine(replay.sim), replay.queue[0], replay.sim.hold, replay.queue[1:], disallow_hold=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+            return False
+        self._replay_at = now
+        return True
+
+    @staticmethod
+    def _make_reading(state: GameState, replay: LineReplay, engine_aim: str = "", pending: bool = False) -> Reading | None:
+        board = frozenset((r, c) for r in range(ROWS) for c in range(COLS) if state.board[r][c] is not None)
+        return build_reading(replay.steps, _pc_guide(board, replay.steps), engine_aim, pending)
 
     def set_engine(self, factory, label: str) -> None:
         """AIのエンジンを切り替える(今のエンジンを終了し、次に考えるとき新しいエンジンを起動する)。
@@ -1361,6 +1467,15 @@ class Advisor:
         self._engine_failed = True
         self.close()
         self.status = f"AIを使えません: {exc}"
+
+
+def _planned_moves(move) -> list[PlannedMove]:
+    """エンジンの応答(ColdClearMove)を、この手から始まる読み筋にする。plan を返さないエンジンなら1手だけ。"""
+    spin = (move.placement or {}).get("spin", "none") != "none"
+    moves = [PlannedMove(move.piece, _to22(move.landing_cells), spin)]
+    rest = move.plan or []
+    spins = move.plan_spins or (False,) * len(rest)
+    return moves + [PlannedMove(piece, _to22(cells), s) for (piece, cells), s in zip(rest, spins)]
 
 
 def _form_soft_sections(state: GameState, track: _OpenerTrack) -> int | None:
@@ -1423,20 +1538,12 @@ def _odds_key(inputs) -> tuple:
     return (frozenset(board), tuple(sequence), hold, frozenset(pool), can_hold)
 
 
-_PLAY_OPS = {"←": "move_left", "→": "move_right", "左回転": "rotate_ccw", "右回転": "rotate_cw", "↓": "soft_drop"}
-
-
 def _play(state: GameState, rec: Recommendation) -> bool:
     """推奨手の操作手順どおりに置く(先読み用)。置いた場所が推奨の位置になればTrue。"""
     if rec.use_hold and not state.use_hold():
         return False
-    for step in rec.steps or ():
-        if step in ("ホールド", "ハードドロップ"):
-            continue
-        name, _, times = step.partition("×")
-        for _ in range(int(times or 1)):
-            if not getattr(state, _PLAY_OPS[name])():
-                return False
+    if not perform_path(state, rec.steps or ()):
+        return False
     state.hard_drop()
     return state.last_lock is not None and set(state.last_lock[1]) == set(rec.cells)
 

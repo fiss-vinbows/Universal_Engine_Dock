@@ -24,8 +24,10 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from uedock import i18n
 from uedock.games.tetris.education import gamepad, keybindings
 from uedock.games.tetris.education.advisor import (
+    AI_ID,
     AI_LABEL,
     EXCLUDED_TEMPLATES,
+    PC_ID,
     PC_ODDS_ID,
     REN_ID,
     REN_STACK_ID,
@@ -36,6 +38,7 @@ from uedock.games.tetris.education.advisor import (
     candidate_templates,
 )
 from uedock.games.tetris.engine.openers import TD_TEMPLATE_NAMES
+from uedock.games.tetris.education.reading import LineStep, Reading, place_text, stack_height
 from uedock.games.tetris.education.six_three import WELL_COL
 from uedock.games.tetris.education.rules import (
     COLS,
@@ -56,6 +59,9 @@ CANDIDATE_WIDTH = 170  # 候補欄の幅(テンプレ名と難度が1行に収�
 
 CELL = 28  # 1マスの描画サイズ(px)
 REC_MIN_HEIGHT = 144  # 推奨手の説明の高さ(手順の長さでウィンドウが伸び縮みしないように先に取っておく)
+MINI_CELL = 7  # 読み筋の小さな盤面の1マス(px)
+MINI_MIN_ROWS = 8  # 読み筋の小さな盤面に出す段数の下限
+READING_WIDTH = 450  # 読み筋の欄の幅(最終手までスクロールせずに見えるよう、文の行数を抑える)
 GHOST_ALPHA = 70
 GUIDE_ALPHA = 56  # テンプレの図・パフェの手順の薄い表示(ブラウザー版と同じ濃さ 0.22)
 # 押しっぱなしで連続入力する操作(方向キー・十字キー)。
@@ -131,6 +137,7 @@ class BoardView(QtWidgets.QWidget):
         super().__init__(parent)
         self.state = state
         self.recommendation: Recommendation | None = None
+        self.reading: Reading | None = None  # 読み筋(あれば、各手の位置を番号つきで薄く示す)
         self.well_col: int | None = None  # 6-3積みの井戸の列(選んでいる間だけ薄く示す)
         self.setFixedSize(COLS * CELL + 2, ROWS * CELL + 2)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
@@ -159,8 +166,10 @@ class BoardView(QtWidgets.QWidget):
             )
         # テンプレの図・パフェの手順で置く予定のミノを薄く示す(空いているマスだけ。ブラウザー版と同じ)
         rec = self.recommendation
+        reading = self.reading if rec is not None and not state.game_over else None
         if rec is not None and not state.game_over:
-            for piece, cells in getattr(rec, "guide", ()):  # 中あけRENの手(RenStep)はガイドを持たない
+            guide = reading.guide if reading is not None else getattr(rec, "guide", ())  # 中あけRENの手(RenStep)はガイドを持たない
+            for piece, cells in guide:
                 for r, c in cells:
                     if 0 <= r < ROWS and state.board[r][c] is None:
                         painter.fillRect(cell_rect(r, c), _color(piece, GUIDE_ALPHA))
@@ -187,11 +196,159 @@ class BoardView(QtWidgets.QWidget):
             for r, c in rec.cells:
                 painter.drawRect(cell_rect(r, c).adjusted(2, 2, -2, -2))
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        if reading is not None:
+            self._paint_numbers(painter, reading)
         # 操作ミノ
         for r, c in state.current_cells():
             painter.fillRect(cell_rect(r, c), _color(state.current))
             painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 200), 1))
             painter.drawRect(cell_rect(r, c))
+
+
+    @staticmethod
+    def _paint_numbers(painter: QtGui.QPainter, reading: Reading) -> None:
+        """読み筋の各手を輪郭で囲み、何手目かの番号を付ける。"""
+        painter.setFont(QtGui.QFont("", 10, QtGui.QFont.Weight.Bold))
+        for number, (piece, cells) in enumerate(reading.guide, 1):
+            if not cells:
+                continue  # 今の盤面より上に置く手
+            painter.setPen(QtGui.QPen(_color(piece, 190), 2))
+            for r, c in cells:
+                x, y = 1 + c * CELL, 1 + r * CELL
+                for dr, dc, line in (
+                    (-1, 0, (x, y, x + CELL - 1, y)),
+                    (1, 0, (x, y + CELL - 1, x + CELL - 1, y + CELL - 1)),
+                    (0, -1, (x, y, x, y + CELL - 1)),
+                    (0, 1, (x + CELL - 1, y, x + CELL - 1, y + CELL - 1)),
+                ):
+                    if (r + dr, c + dc) not in cells:
+                        painter.drawLine(*line)
+            # 番号は、ミノの真ん中に一番近いマスに書く
+            mid_r, mid_c = sum(r for r, _c in cells) / len(cells), sum(c for _r, c in cells) / len(cells)
+            r, c = min(cells, key=lambda cell: (abs(cell[0] - mid_r) + abs(cell[1] - mid_c), cell))
+            rect = QtCore.QRect(1 + c * CELL, 1 + r * CELL, CELL - 1, CELL - 1)
+            painter.setPen(QtGui.QColor(0, 0, 0))
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                painter.drawText(rect.translated(dx, dy), QtCore.Qt.AlignmentFlag.AlignCenter, str(number))
+            painter.setPen(QtGui.QColor(255, 255, 255))
+            painter.drawText(rect, QtCore.Qt.AlignmentFlag.AlignCenter, str(number))
+
+
+class LineBoardView(QtWidgets.QWidget):
+    """読み筋の1手を描く小さな盤面。置く直前のブロックを薄く、置くミノを濃く、消える段を線で示す。"""
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.step: LineStep | None = None
+        self.shown = range(ROWS - MINI_MIN_ROWS, ROWS)  # 描く行
+
+    def set_step(self, step: LineStep, shown: range) -> None:
+        self.step, self.shown = step, shown
+        self.setFixedSize(COLS * MINI_CELL + 2, len(shown) * MINI_CELL + 2)
+        self.update()
+
+    def paintEvent(self, _event: QtGui.QPaintEvent) -> None:
+        painter = QtGui.QPainter(self)
+        painter.fillRect(self.rect(), QtGui.QColor(20, 20, 24))
+        if self.step is None:
+            return
+        top = self.shown.start
+
+        def cell_rect(r: int, c: int) -> QtCore.QRect:
+            return QtCore.QRect(1 + c * MINI_CELL, 1 + (r - top) * MINI_CELL, MINI_CELL - 1, MINI_CELL - 1)
+
+        for r in self.shown:
+            for c in range(COLS):
+                piece = self.step.before[r][c]
+                painter.fillRect(cell_rect(r, c), QtGui.QColor(34, 34, 40) if piece is None else _color(piece, 90))
+        painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 1))
+        for r, c in self.step.cells:
+            painter.fillRect(cell_rect(r, c), _color(self.step.piece))
+            painter.drawRect(cell_rect(r, c))
+        painter.setPen(QtGui.QPen(QtGui.QColor(255, 235, 120), 2))
+        for r in self.step.cleared:
+            y = 1 + (r - top) * MINI_CELL + MINI_CELL // 2
+            painter.drawLine(1, y, self.width() - 2, y)
+        if self.shown.stop == ROWS:  # 床(下の段を省いた時は描かない)
+            painter.setPen(QtGui.QPen(QtGui.QColor(150, 150, 150), 1))
+            painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+
+
+class ReadingPanel(QtWidgets.QGroupBox):
+    """読み筋: 狙いとその根拠、1手目から最終手までの盤面と理由を縦に並べる。"""
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__("読み筋(1手目から最終手まで)", parent)
+        self.setFixedWidth(READING_WIDTH)
+        self._shown: tuple | None = None
+        self.summary = self._label()
+        self.rows: list[tuple[QtWidgets.QWidget, LineBoardView, QtWidgets.QLabel]] = []
+        body = QtWidgets.QWidget()
+        self._list = QtWidgets.QVBoxLayout(body)
+        self._list.setContentsMargins(0, 0, 6, 0)
+        self._list.addWidget(self.summary)
+        self._list.addStretch(1)
+        # 手数や文の長さで窓の高さが変わらないように、欄の中でスクロールする
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
+        self.scroll.setWidget(body)
+        QtWidgets.QVBoxLayout(self).addWidget(self.scroll)
+
+    @staticmethod
+    def _label() -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel()
+        label.setWordWrap(True)
+        label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        label.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        return label
+
+    def show_reading(self, reading: Reading | None, message: str, ai_label: str) -> None:
+        """読み筋を出す。無ければ message だけを出す。"""
+        shown = (reading, message, i18n.language())
+        if shown == self._shown:
+            return
+        self._shown = shown
+        steps = reading.steps if reading is not None else ()
+        while len(self.rows) < len(steps):
+            self._add_row()
+        for i, (row, _board, _text) in enumerate(self.rows):
+            row.setVisible(i < len(steps))
+        # 文は1文ずつ訳してから並べる(つなげた文は、別の文の形に合って訳がくずれることがある)
+        space = " " if i18n.word_break() else ""
+        if reading is None:
+            self.summary.setText(i18n.Raw(i18n.tr(message)))
+            return
+        lines = [f"<b>{space.join(i18n.tr(s) for s in reading.aim)}</b>"]
+        lines += [f"・{i18n.tr(s)}" for s in reading.basis]
+        if reading.engine_aim:
+            lines.append(f"<span style='color:gray'>{i18n.tr(f'{ai_label}が返した狙い: {reading.engine_aim}')}</span>")
+        if reading.pending:
+            lines.append(f"<span style='color:gray'>{i18n.tr('続きを読んでいます…')}</span>")
+        self.summary.setText(i18n.Raw("<br>".join(lines)))
+        # 描く行はどの手も同じ: いちばん高い所の1つ上から、ミノを置くいちばん低い段まで
+        height = max(max(stack_height(s.before), ROWS - min(r for r, _c in s.cells)) for s in steps)
+        top = max(0, ROWS - max(height + 1, MINI_MIN_ROWS))
+        shown = range(top, max(top + MINI_MIN_ROWS, 1 + max(r for s in steps for r, _c in s.cells)))
+        for step, reason, (_row, board, text) in zip(steps, reading.reasons, self.rows):
+            board.set_step(step, shown)
+            last = step.number == len(steps) and not reading.pending
+            piece = f"{'ホールドして ' if step.use_hold else ''}{step.piece}"
+            title = f"{step.number}手目(最終手): {piece}" if last else f"{step.number}手目: {piece}"
+            place = i18n.tr(place_text(step.cells))
+            text.setText(i18n.Raw(f"<b>{i18n.tr(title)}</b>  {place}<br>{space.join(i18n.tr(s) for s in reason)}"))
+
+    def _add_row(self) -> None:
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        board, text = LineBoardView(), self._label()
+        layout.addWidget(board, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(text, 1)
+        self._list.insertWidget(self._list.count() - 1, row)
+        self.rows.append((row, board, text))
 
 
 class PieceView(QtWidgets.QWidget):
@@ -385,6 +542,10 @@ class PracticeWindow(QtWidgets.QWidget):
         self.show_steps_check.setChecked(True)
         for check in (self.show_rec_check, self.show_steps_check):
             check.toggled.connect(lambda _v: self.refresh())
+        # 読み筋の欄(1手目から最終手までの手順と狙いの根拠)。表示は次回も同じ状態で開く
+        self.show_reading_check = ToggleSwitch("読み筋", "非表示", "表示")
+        self.show_reading_check.clicked.connect(lambda _c=False: self._toggle_reading())
+        self.reading_panel = ReadingPanel()
         self.rec_label = QtWidgets.QLabel()
         self.rec_label.setWordWrap(True)
         self.rec_label.setFixedWidth(4 * CELL + 40)
@@ -398,17 +559,18 @@ class PracticeWindow(QtWidgets.QWidget):
         self.priority_btn.clicked.connect(lambda _c=False: self.perform("toggle_priority"))
         # NEXTの下に縦に積むとウィンドウが1080pの画面からはみ出すので、トグルは盤面の下に横一列で置く
         toggles = QtWidgets.QHBoxLayout()
-        for toggle in (self.hints_btn, self.priority_btn, self.show_rec_check, self.show_steps_check):
+        for toggle in (self.hints_btn, self.priority_btn, self.show_rec_check, self.show_steps_check, self.show_reading_check):
             toggles.addWidget(toggle)
         toggles.addStretch(1)
         next_box.addSpacing(8)
         next_box.addWidget(self.rec_label)
         next_box.addStretch(1)
 
-        center = QtWidgets.QHBoxLayout()
+        center = self.center_row = QtWidgets.QHBoxLayout()
         center.addLayout(hold_box)
         center.addWidget(self.board_view)
         center.addLayout(next_box)
+        center.addWidget(self.reading_panel)
         # 候補が多すぎるので、横の設定欄で表示する候補を切り替える
         self.filter_panel = self._build_filter_panel()
         center.addWidget(self.filter_panel)
@@ -502,6 +664,7 @@ class PracticeWindow(QtWidgets.QWidget):
         self._apply_filters()
         self._last_advisor_status = ""
         self._last_pc_pending = (False, False, False)  # (パフェ探索中, 6-3積み計算中, 継続パフェ計算中)
+        self._last_reading: Reading | None = None
         self.pad_timer = QtCore.QTimer(self)
         self.pad_timer.timeout.connect(self._on_tick)
         self.pad_timer.start(PAD_POLL_MS)
@@ -569,13 +732,46 @@ class PracticeWindow(QtWidgets.QWidget):
         self.priority_btn.set_title(f"優先 ({keys.get('toggle_priority', '')})")
         # 非表示のときは推奨配置・操作手順・候補欄をまとめて隠す(自力で練習する用)
         # 提示を非表示にしたときは優先(テンプレ⇔AI)も隠す
-        widgets = [self.priority_btn, self.show_rec_check, self.show_steps_check, self.rec_label, self.candidate_title,
-                   self.cycle_btn, self.candidate_scope, *self.candidate_buttons]
+        widgets = [self.priority_btn, self.show_rec_check, self.show_steps_check, self.show_reading_check, self.rec_label,
+                   self.candidate_title, self.cycle_btn, self.candidate_scope, *self.candidate_buttons]
         for widget in widgets:
             widget.setVisible(show)
         # 優先がAIのときは、候補(テンプレ等)の表示の設定を操作できない
         for check in [*getattr(self, "filter_checks", {}).values(), *getattr(self, "filter_buttons", [])]:
             check.setEnabled(not prefer_ai)
+
+    # ---- 読み筋 ----
+    def _toggle_reading(self) -> None:
+        self.view["show_reading"] = self.show_reading_check.isChecked()
+        keybindings.save_view(self.view, self.view_path)
+        self.refresh()
+
+    def _show_reading_panel(self, show: bool) -> None:
+        """読み筋の欄を出す・隠す。その分だけ窓の幅を変える(隠した後に空きを残さない)。"""
+        if show != self.reading_panel.isHidden():
+            return
+        width = self.width() + (1 if show else -1) * (READING_WIDTH + self.center_row.spacing())
+        self.reading_panel.setVisible(show)
+        if self.isVisible() and not self.isMaximized() and not self.isFullScreen():
+            self.layout().activate()  # 窓の幅の下限を、欄を変えた後のものにする
+            self.resize(width, self.height())
+
+    def _refresh_reading(self, show: bool) -> None:
+        """読み筋の欄を今の提示に合わせる。出していない間は計算もしない。"""
+        show = show and self.view["show_reading"]
+        self.show_reading_check.setChecked(self.view["show_reading"])
+        self.advisor.reading_enabled = show
+        self._show_reading_panel(show)
+        reading = self.advisor.reading(self.state) if show else None
+        self._last_reading = reading
+        self.board_view.reading = reading
+        if not show:
+            return
+        if self.advisor.active_id in (AI_ID, PC_ID, PC_ODDS_ID):
+            message = self.advisor.status or "読み筋を計算しています…"
+        else:
+            message = "読み筋は、AIかパフェを提示している時に出ます。「優先」をAIに切り替えるか、候補からAIを選んでください。"
+        self.reading_panel.show_reading(reading, message, self.advisor.ai_label)
 
     # ---- 表示する候補の設定欄 ----
     def _filter_items(self) -> list[tuple[str, str, str]]:
@@ -823,6 +1019,7 @@ class PracticeWindow(QtWidgets.QWidget):
             rec != self.board_view.recommendation
             or self.advisor.status != self._last_advisor_status
             or pending != self._last_pc_pending  # パフェ探索が終わった(候補欄に分岐が出る)
+            or self.advisor.reading(self.state) is not self._last_reading  # 読み筋の続きが読めた
         ):
             self._last_advisor_status = self.advisor.status
             self._last_pc_pending = pending
@@ -929,6 +1126,7 @@ class PracticeWindow(QtWidgets.QWidget):
         self.board_view.well_col = WELL_COL if six_three else None
         if hasattr(self, "view"):
             self._refresh_toggles(show)
+            self._refresh_reading(show)
         lines = []
         if rec is not None:
             lines.append(f"<b>推奨: {'ホールドして ' if rec.use_hold else ''}{rec.piece}</b>")

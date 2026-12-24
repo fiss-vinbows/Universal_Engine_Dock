@@ -104,6 +104,8 @@ class ColdClearMove:
     # 影響は含まない(各手は「その手を指す直前の盤面」での着地マス)ため、
     # 画面へ表示できる範囲は呼び出し側が判断する(app._plan_steps_on_screen参照)。
     plan: list[tuple[str, list[tuple[int, int]]]] | None = None
+    # plan の各手を T スピンで入れるか(同じ順。TBP の "spin" が none 以外)。シミュレーターの読み筋の説明に使う
+    plan_spins: tuple[bool, ...] = ()
     # 狙い筋(自作エンジンの TBP 拡張 "aim"。例: "中あけREN 撃ち中\n毎手1ライン消す(残り7行)")。
     # 情報パネルの「狙い」に出す。Cold Clear 2 は返さないので None
     aim: str | None = None
@@ -489,8 +491,10 @@ class ColdClearClient:
         )
         move_info = result.get("move_info", {})
         plan: list[tuple[str, list[tuple[int, int]]]] = []
+        spins: list[bool] = []
         for step in result.get("plan", [])[1:]:
             loc = step["location"]
+            spins.append(step.get("spin", "none") != "none")
             plan.append(
                 (
                     loc["type"],
@@ -507,6 +511,7 @@ class ColdClearClient:
             nps=move_info.get("nps", 0.0),
             placement=move,
             plan=plan,
+            plan_spins=tuple(spins),
             aim=result["aim"] if isinstance(result.get("aim"), str) and result["aim"] else None,
             c4w_ren=result["c4w_ren"] if isinstance(result.get("c4w_ren"), int) else 0,
             downstack_ren=result["downstack_ren"] if isinstance(result.get("downstack_ren"), int) else 0,

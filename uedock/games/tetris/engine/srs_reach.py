@@ -125,6 +125,24 @@ def find_path_min_soft(
     return None
 
 
+_METHODS = dict(_OPS)
+
+
+def perform_path(state: GameState, steps: tuple[str, ...]) -> bool:
+    """操作手順(「→×3」のように圧縮済み)の移動・回転・ソフトドロップを行う。途中で動けなければFalse。
+
+    ホールドとハードドロップは行わない(呼び出し側がする)。
+    """
+    for step in steps:
+        if step in ("ホールド", "ハードドロップ"):
+            continue
+        name, _, times = step.partition("×")
+        for _ in range(int(times or 1)):
+            if not getattr(state, _METHODS[name])():
+                return False
+    return True
+
+
 def soft_drop_sections(steps: tuple[str, ...]) -> int:
     """操作手順(「↓×3」のように圧縮済み)の中の、連続したソフトドロップの区間数。"""
     return sum(1 for i, step in enumerate(steps) if step.startswith("↓") and (i == 0 or not steps[i - 1].startswith("↓")))

@@ -1,0 +1,405 @@
+"""シミュレーターの読み筋(1手目から最終手まで)と狙いの根拠のテスト。思考エンジンは偽物で置き換える。"""
+
+from __future__ import annotations
+
+import ast
+import os
+import random
+import re
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6 import QtCore, QtWidgets  # noqa: E402
+
+import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定ファイルを使わない
+from tests.test_i18n import load_english  # noqa: E402
+from uedock import i18n  # noqa: E402
+from uedock.games.tetris.education import keybindings  # noqa: E402
+from uedock.games.tetris.education import reading as R  # noqa: E402,N812
+from uedock.games.tetris.education.advisor import AI_ID, Advisor  # noqa: E402
+from uedock.games.tetris.education.rules import COLS, HIDDEN_ROWS, ROWS, GameState  # noqa: E402
+from uedock.games.tetris.education.window import READING_WIDTH, PracticeWindow  # noqa: E402
+from uedock.games.tetris.engine.cold_clear_client import ColdClearMove  # noqa: E402
+from uedock.games.tetris.engine.srs_reach import lock_positions  # noqa: E402
+
+_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+ROOT = Path(__file__).resolve().parents[2]
+B = ROWS - 1  # 一番下の行
+
+
+class NoPeek:
+    """ミノ列を読んだら失敗にする(読み筋は、渡されたミノ順だけを使う)。"""
+
+    def peek(self, index: int) -> str:
+        raise AssertionError(f"{index}番のミノを読んだ")
+
+
+def _state(rows: list[str], current: str = "T", hold: str | None = None) -> GameState:
+    """下の段を rows(上から順。. は空き)にした局面。"""
+    state = GameState(sequence=NoPeek())
+    for i, row in enumerate(rows):
+        state.board[ROWS - len(rows) + i] = [None if ch == "." else "GARBAGE" for ch in row]
+    state.current, state.hold = current, hold
+    return state
+
+
+def _flat(piece: str, left: int, row: int = B) -> R.PlannedMove:
+    """I・O を平らに置く手。"""
+    cells = [(row, left + i) for i in range(4)] if piece == "I" else [(row - r, left + c) for r in (0, 1) for c in (0, 1)]
+    return R.PlannedMove(piece, tuple(sorted(cells)))
+
+
+# T を (下から2段目の4〜6列目, 1段目の5列目) に回転で入れると TSD になる形。屋根は3段目の4列目
+TSD_SLOT = ["###.......", "###...####", "####.#####"]
+TSD_T = R.PlannedMove("T", ((B - 1, 3), (B - 1, 4), (B - 1, 5), (B, 4)), spin=True)
+
+
+class ShapeTest(unittest.TestCase):
+    def test_hole_and_overhang_are_told_apart(self) -> None:
+        # 左: 完全にふさがった穴1つ / 右: 横から入れる張り出しの下が1マス
+        grid = R._grid(_state(["##......##", "#.#.....#.", "###.....#."]))
+        self.assertEqual(R.holes(grid), 3, "左の1マスと、右端のふたの下の2マス")
+        grid = R._grid(_state(["##........", "#.........", "#........."]))
+        self.assertEqual((R.holes(grid), R.overhangs(grid)), (0, 2))
+
+    def test_well_and_tetris(self) -> None:
+        self.assertEqual(R.well(R._grid(_state(["#########."] * 3))), (9, 3))
+        ready = R.ready_clears(R._grid(_state(["#########."] * 4)))
+        self.assertEqual([(g.name, g.piece) for g in ready], [("テトリス", "I")])
+        self.assertEqual(R.ready_clears(R._grid(_state(["#########."] * 3))), ())
+        # 井戸の上がふさがっていれば撃てない
+        self.assertEqual(R.ready_clears(R._grid(_state([".........#"] + ["#########."] * 4))), ())
+
+    def test_tsd_needs_the_roof(self) -> None:
+        ready = R.ready_clears(R._grid(_state(["####......", *TSD_SLOT[1:]])))
+        self.assertEqual([(g.name, set(g.cells)) for g in ready], [("TSD", set(TSD_T.cells))])
+        self.assertEqual(R.ready_clears(R._grid(_state(TSD_SLOT))), (), "屋根が無いのに撃てると数えた")
+
+    def test_safe_pieces(self) -> None:
+        self.assertEqual(set(R.safe_pieces(R._grid(_state([])))), set("IOTLJ"), "空の盤面では S・Z は張り出しができる")
+
+
+class LineReplayTest(unittest.TestCase):
+    def test_hold_is_followed(self) -> None:
+        replay = R.LineReplay(_state([], "O"), ["O", "I", "I", "O"])
+        self.assertTrue(replay.play(_flat("I", 0)), "HOLD が空なら、操作ミノをしまって次のミノを使える")
+        self.assertEqual((replay.steps[0].use_hold, replay.steps[0].hold, replay.queue), (True, "O", ["I", "O"]))
+        self.assertTrue(replay.play(_flat("O", 4)), "HOLD と入れ替えて使える")
+        self.assertEqual((replay.steps[1].use_hold, replay.steps[1].hold, replay.queue), (True, "I", ["O"]))
+        self.assertEqual(replay.steps[1].path[0], "ホールド")
+        self.assertTrue(replay.play(_flat("O", 6)))
+        self.assertTrue(replay.finished)
+        self.assertEqual([s.number for s in replay.steps], [1, 2, 3])
+
+    def test_pieces_not_owned_or_unreachable_are_rejected(self) -> None:
+        state = _state(["##########"[:9] + ".", ".#########"], "O")
+        replay = R.LineReplay(state, ["O", "I", "T"])
+        self.assertFalse(replay.play(_flat("O", 0)), "ブロックと重なる")
+        self.assertFalse(replay.play(R.PlannedMove("T", ((B - 2, 0), (B - 2, 1), (B - 2, 2), (B - 3, 1)))), "まだ来ていない T を使った")
+        self.assertEqual((replay.steps, replay.queue), ([], ["O", "I", "T"]))
+        used = _state([], "O", hold="I")
+        used.hold_used = True
+        self.assertFalse(R.LineReplay(used, ["O", "T"]).play(_flat("I", 0)), "HOLD 済みなのに HOLD を使った")
+
+    def test_the_game_state_is_untouched(self) -> None:
+        state = _state(["#########."] * 4, "I")
+        before = [list(row) for row in state.board]
+        move = R.PlannedMove("I", tuple((r, 9) for r in range(B - 3, B + 1)))
+        replay = R.LineReplay(state, ["I", "O"])
+        self.assertTrue(replay.play(move))
+        self.assertEqual((replay.steps[0].cleared, replay.steps[0].clear_name), (tuple(range(B - 3, B + 1)), "テトリス + パーフェクトクリア"))
+        self.assertEqual((state.board, state.current, state.lines_cleared, state.history), (before, "I", 0, []))
+
+    def test_last_held_piece_can_swap_with_an_unseen_piece(self) -> None:
+        replay = R.LineReplay(_state([], "O", hold="I"), ["O", R.UNKNOWN])
+        self.assertTrue(replay.play(_flat("O", 0)))
+        self.assertTrue(replay.finished)
+        self.assertTrue(replay.play(_flat("I", 4)))
+        self.assertEqual(replay.steps[1].hold, R.UNKNOWN)
+        self.assertIn("まだ見えていない次のミノと入れ替えて", "".join(R.build_reading(replay.steps).reasons[1]))
+
+
+class ReasonTest(unittest.TestCase):
+    def test_tsd_line_explains_fill_and_roof(self) -> None:
+        # I を寝かせて屋根(3段目の4列目)を作ってから、T を回転で入れる
+        state = _state(["##........", "###...####", "####.#####"], "O")
+        roof = R.PlannedMove("O", ((B - 3, 2), (B - 3, 3), (B - 2, 2), (B - 2, 3)))
+        replay = R.LineReplay(state, ["O", "T"])
+        self.assertTrue(replay.play(roof))
+        self.assertTrue(replay.play(TSD_T))
+        self.assertEqual(replay.steps[1].clear_name, "TSD(Tスピンダブル)", "回転で入れる手順になっていない")
+        reading = R.build_reading(replay.steps)
+        self.assertEqual(reading.aim, ("2手目のTでTSDを撃つのが狙いです(火力4段)。",))
+        self.assertIn("2手目のTSDで消す2段は、今の盤面でTが入ればそろう形になっています。", reading.basis)
+        self.assertIn("Tを回転で引っかける屋根は1手目で作ります。", reading.basis)
+        self.assertIn("2手目のTSDで、Tを回転で引っかける屋根を作ります。", reading.reasons[0])
+        self.assertIn("Tを回転で入れ、TSD(Tスピンダブル)で2段を消します(火力4段)。", reading.reasons[1])
+
+    def test_shape_left_after_the_last_move_is_the_aim(self) -> None:
+        state = _state(["#########."] * 3 + ["#########."], "I")
+        state.board[B - 3] = ["GARBAGE"] * 5 + [None] * 5  # 4段目は右の5マスが空き
+        replay = R.LineReplay(state, ["I", "O"])
+        self.assertTrue(replay.play(_flat("I", 5, B - 3)))
+        reading = R.build_reading(replay.steps)
+        self.assertEqual(reading.aim, ("Iでテトリスを撃てる形を作るのが狙いです(撃てば火力4段)。",))
+        self.assertIn("この後のテトリスで消す4段のうち32マスは今の盤面で埋まっていて、足りない所を1手目で埋めます。", reading.basis)
+        self.assertIn("最終手の後は、次にIが来ればテトリスを撃てます。", reading.basis)
+        self.assertIn("この後のテトリスで消す段を4マス埋めます。", reading.reasons[0])
+        self.assertIn("これで、Iが入ればテトリスを撃てる形になります。", reading.reasons[0])
+
+    def test_perfect_clear_and_ren(self) -> None:
+        # 2段を2手で消し切る(I → 1段消し、I → 残りを消してパフェ)
+        state = _state(["######....", "######...."], "I")
+        replay = R.LineReplay(state, ["I", "I"])
+        self.assertTrue(replay.play(_flat("I", 6)))
+        self.assertTrue(replay.play(_flat("I", 6)))
+        reading = R.build_reading(replay.steps)
+        self.assertEqual(reading.aim, ("2手目のIでパーフェクトクリアを取るのが狙いです(火力10段)。",))
+        self.assertIn("2手で2段分の空きマスをちょうど埋め切り、盤面に何も残りません。", reading.basis)
+        self.assertIn("続けて消して1RENになります。", reading.reasons[1])
+
+    def test_ren_is_the_aim(self) -> None:
+        state = _state(["######...."] * 3 + ["#.########"], "I")
+        replay = R.LineReplay(state, ["I", "I", "I"])
+        for _ in range(3):
+            self.assertTrue(replay.play(_flat("I", 6, B - 1)))
+        self.assertEqual(R.build_reading(replay.steps).aim, ("1手目から3手目まで続けて消し、2RENまでつなぐのが狙いです。",))
+
+    def test_facts_agree_with_the_board_on_random_lines(self) -> None:
+        """でたらめに置いた手順でも、数えたマスの合計が消えた段と合い、どの手にも理由がある。英語でも日本語が残らない。"""
+        plugin = load_english().languages["en"]
+        self.addCleanup(i18n.set_language, i18n.JA)
+        japanese = re.compile(r"[぀-ヿ㐀-鿿]")
+        left_over: set[str] = set()
+        clears = 0
+        for steps in _random_lines(60):
+            goals = R._goals(steps)
+            trace = R._trace(steps, goals)
+            for step in steps:
+                self.assertEqual(sum(trace.used.get(step.number, {}).values()), len(step.cleared) * COLS)
+                clears += len(step.cleared)
+            reading = R.build_reading(steps)
+            self.assertEqual(len(reading.reasons), len(steps))
+            sentences = [*reading.aim, *reading.basis, *(s for reason in reading.reasons for s in reason)]
+            self.assertTrue(all(reading.reasons) and reading.aim)
+            i18n.set_language("en", plugin.catalog, plugin.word_break)
+            left_over |= {s for s in [*sentences, *(R.place_text(s.cells) for s in steps)] if japanese.search(i18n.tr(s))}
+            i18n.set_language(i18n.JA)
+        self.assertGreater(clears, 20, "消す手がほとんど無く、確かめたことにならない")
+        self.assertEqual(left_over, set())
+
+    def test_translations_match_the_source(self) -> None:
+        source: set[str] = set()
+        for name in ("reading.py", "window.py"):
+            for node in ast.walk(ast.parse((ROOT / "uedock/games/tetris/education" / name).read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    source.add(node.value)
+                elif isinstance(node, ast.JoinedStr):
+                    source.add("".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values))
+        catalog = (ROOT / "plugins/english/catalog_en.py").read_text(encoding="utf-8")
+        section = catalog.split("# テトリスのシミュレーターの読み筋", 1)[1]
+        keys = re.findall(r"^    '(.+?)': ['\"]", section, re.MULTILINE)
+        self.assertGreater(len(keys), 40)
+        self.assertEqual([k for k in keys if k not in source], [], "ソースに無い文言の訳")
+
+
+def _random_lines(count: int) -> list[list[R.LineStep]]:
+    """低い所を優先してでたらめに置いた手順(おじゃま入りの盤面から6手)。"""
+    rng = random.Random(7)
+    lines = []
+    for _ in range(count):
+        rows = []
+        for _row in range(rng.randint(0, 6)):
+            gap = rng.randrange(COLS)
+            width = rng.choice((1, 1, 2, 4))
+            rows.append("".join("." if gap <= c < gap + width else "#" for c in range(COLS)))
+        queue = [rng.choice("IOTLJSZ") for _ in range(6)]
+        replay = R.LineReplay(_state(rows, queue[0]), queue)
+        while not replay.finished:
+            grid = R._grid(replay.sim)
+            plain, spin = lock_positions(R._filled(grid), replay.queue[0])
+            options = sorted(plain, key=lambda cells: (-sum(r for r, _c in cells) - rng.random() * 4))
+            clearing = [cells for cells in options if any(all(grid[r][c] is not None or (r, c) in cells for c in range(COLS)) for r in {r for r, _c in cells})]
+            cells = (clearing or options)[0]
+            if not replay.play(R.PlannedMove(replay.queue[0], cells, spin=cells in spin)):
+                break
+        if replay.steps:
+            lines.append(replay.steps)
+    return lines
+
+
+class ScriptedEngine:
+    """尋ねられた局面ごとに、決めておいた読み筋を順に返す。"""
+
+    def __init__(self, *answers: ColdClearMove | None) -> None:
+        self.answers = list(answers)
+        self.started: list[tuple] = []
+
+    def start_thinking(self, board, current, hold, next_queue, disallow_hold=False) -> None:
+        self.started.append((current, hold, tuple(next_queue), disallow_hold))
+
+    def poll_suggestion(self, _current):
+        return self.answers[len(self.started) - 1] if len(self.started) <= len(self.answers) else None
+
+    def close(self) -> None:
+        pass
+
+
+def _move(*moves: tuple[str, int, int], use_hold: bool = False, aim: str | None = None) -> ColdClearMove:
+    """(I か O, 左端の列, 下からの段)の並びを、エンジンの応答にする(可視20行の座標)。"""
+    cells = [[(r - HIDDEN_ROWS, c) for r, c in _flat(piece, left, B - up).cells] for piece, left, up in moves]
+    return ColdClearMove(
+        use_hold=use_hold, piece=moves[0][0], landing_cells=cells[0], nodes=0, nps=0.0,
+        plan=[(piece, c) for (piece, _l, _u), c in zip(moves[1:], cells[1:])], plan_spins=(False,) * (len(moves) - 1), aim=aim,
+    )
+
+
+class FixedSequence:
+    seed, bags = 0, None
+
+    def __init__(self, pieces: str) -> None:
+        self.pieces = pieces
+
+    def peek(self, index: int) -> str:
+        return self.pieces[index]
+
+
+def _practice(pieces: str) -> GameState:
+    """操作ミノと NEXT5 が pieces の練習。それより先を読むと IndexError になる。"""
+    state = GameState(sequence=FixedSequence(pieces), practice_id=-1)
+    state._begin_turn(state._take_next())
+    return state
+
+
+def _run(advisor: Advisor, state: GameState) -> list[R.Reading | None]:
+    """0.1秒ごとに更新し、その時々の読み筋を返す。"""
+    out = []
+    for i in range(40):
+        advisor.update(state, now=i * 0.1)
+        out.append(advisor.reading(state))
+    return out
+
+
+class AdvisorReadingTest(unittest.TestCase):
+    def _advisor(self, engine: ScriptedEngine) -> Advisor:
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False)
+        advisor.reading_enabled = True
+        return advisor
+
+    def test_rest_of_the_next_is_asked_until_the_last_piece(self) -> None:
+        # HOLD が空のまま5手で止まる読み筋: 残った NEXT の1個を尋ね直して6手目までつなぐ
+        state = _practice("OOOOOI")
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0), ("O", 4, 0), ("O", 6, 0), ("O", 0, 2), aim="積み込み\n形を整える"), _move(("I", 4, 2)))
+        advisor = self._advisor(engine)
+        readings = _run(advisor, state)
+        self.assertEqual(engine.started, [("O", None, ("O", "O", "O", "O", "I"), False), ("I", None, (), False)])
+        partial = next(r for r in readings if r is not None)
+        self.assertEqual((len(partial.steps), partial.pending), (5, True))
+        last = readings[-1]
+        self.assertEqual(([s.piece for s in last.steps], last.pending), (list("OOOOOI"), False))
+        self.assertEqual(last.engine_aim, "積み込み / 形を整える")
+        rec = advisor.update(state, now=9.0)
+        self.assertEqual((rec.cells, rec.steps), (last.steps[0].cells, last.steps[0].path), "1手目が提示と違う")
+        self.assertEqual(len(last.guide), 6)
+
+    def test_after_hold_the_rest_is_asked_with_the_real_hold(self) -> None:
+        # HOLD 済みの局面では、エンジンの窓口が HOLD を操作ミノに差し替える。その読み筋の2手目からは使わない
+        state = _practice("IOOOOOO")
+        state.use_hold()
+        self.assertEqual((state.current, state.hold), ("O", "I"))
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0)), _move(("I", 2, 0), ("O", 6, 0), ("O", 0, 2), ("O", 2, 1), ("O", 4, 1)))
+        last = _run(self._advisor(engine), state)[-1]
+        self.assertEqual(engine.started[0], ("O", "I", ("O",) * 5, True))
+        self.assertEqual(engine.started[1], ("O", "I", ("O",) * 4, False), "本物の HOLD で尋ね直していない")
+        self.assertEqual([(s.piece, s.use_hold) for s in last.steps][:2], [("O", False), ("I", True)])
+
+    def test_bad_line_is_cut_and_does_not_loop(self) -> None:
+        # 2手目が重なる場所で、尋ね直しても答えが無い: 1手目だけを出して終わる
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 0, 0)))
+        last = _run(self._advisor(engine), _practice("OOOOOI"))[-1]
+        self.assertEqual((len(last.steps), last.pending, len(engine.started)), (1, False, 2))
+
+    def test_disabled_reading_asks_nothing_more(self) -> None:
+        engine = ScriptedEngine(_move(("O", 0, 0)), _move(("O", 2, 0)))
+        advisor = self._advisor(engine)
+        advisor.reading_enabled = False
+        self.assertEqual(set(_run(advisor, _practice("OOOOOI"))), {None})
+        self.assertEqual(len(engine.started), 1)
+
+    def test_next_turn_starts_over(self) -> None:
+        state = _practice("OOOOOIO")
+        advisor = self._advisor(ScriptedEngine(_move(("O", 0, 0)), None, _move(("O", 4, 0)), None))
+        self.assertIsNotNone(_run(advisor, state)[-1])
+        state.hard_drop()
+        advisor.update(state, now=10.0)
+        self.assertIsNone(advisor.reading(state), "前の手番の読み筋が残っている")
+
+
+class ReadingWindowTest(unittest.TestCase):
+    def _window(self, engine) -> PracticeWindow:
+        window = PracticeWindow(seed=5, advisor=Advisor(engine_factory=lambda: engine, opener_enabled=False))
+        window.pad = type("P", (), {"find": lambda s: False, "connected": lambda s: False, "poll": lambda s: set()})()
+        window.pad_timer.stop()
+        self.addCleanup(window.close)
+        return window
+
+    def _show(self, window: PracticeWindow, state: GameState) -> None:
+        window._replace_state(state)
+        for i in range(40):
+            window.advisor.update(state, now=1000.0 + i * 0.1)
+        window.refresh()
+
+    def test_panel_lists_every_move_and_the_reasons(self) -> None:
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0), ("O", 4, 0), ("O", 6, 0), ("O", 0, 2)), _move(("I", 4, 2)))
+        window = self._window(engine)
+        engine.started.clear()
+        self._show(window, _practice("OOOOOI"))
+        rows = [text.text() for row, _board, text in window.reading_panel.rows if not row.isHidden()]
+        self.assertEqual(len(rows), 6)
+        self.assertIn("1手目: O", rows[0])
+        self.assertIn("左から1〜2列目", rows[0])
+        self.assertIn("6手目(最終手): I", rows[5])
+        self.assertIn("土台を積む手順です。", window.reading_panel.summary.text())
+        self.assertIs(window.board_view.reading, window._last_reading)
+        self.assertFalse(window.grab().isNull(), "番号つきの盤面を描けない")
+
+    def test_toggle_hides_the_panel_and_is_remembered(self) -> None:
+        window = self._window(ScriptedEngine())
+        self.assertFalse(window.reading_panel.isHidden())
+        window.show_reading_check.click()
+        self.addCleanup(keybindings.save_view, dict(keybindings.DEFAULT_VIEW), window.view_path)
+        self.assertTrue(window.reading_panel.isHidden())
+        self.assertFalse(window.advisor.reading_enabled, "隠しているのに計算している")
+        self.assertFalse(keybindings.load_view(window.view_path)["show_reading"])
+        window.show_reading_check.click()
+        self.assertFalse(window.reading_panel.isHidden())
+        window.perform("toggle_hints")
+        self.assertTrue(window.reading_panel.isHidden(), "提示を隠しても読み筋が残っている")
+
+    def test_window_width_follows_the_panel(self) -> None:
+        window = self._window(ScriptedEngine())
+        window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DontShowOnScreen)
+        window.show()
+        self.addCleanup(keybindings.save_view, dict(keybindings.DEFAULT_VIEW), window.view_path)
+        window.resize(window.width() + 60, window.height())  # 利用者が広げた分は残す
+        wide = window.width()
+        for hide in (window.show_reading_check.click, lambda: window.perform("toggle_hints")):
+            hide()
+            _app.processEvents()
+            self.assertEqual(window.width(), wide - READING_WIDTH - window.center_row.spacing(), "隠した後に空きが残っている")
+            hide()
+            _app.processEvents()
+            self.assertEqual(window.width(), wide)
+
+    def test_other_sources_explain_how_to_see_the_line(self) -> None:
+        window = self._window(ScriptedEngine())
+        self.assertEqual(window.advisor.active_id, AI_ID)
+        window.advisor.active_id = "はちみつ砲"
+        window._refresh_reading(True)
+        self.assertIn("「優先」をAIに切り替える", window.reading_panel.summary.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

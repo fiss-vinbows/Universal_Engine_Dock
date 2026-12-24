@@ -335,6 +335,15 @@ class GameState:
             return
         if self.turn_start is not None:
             self.history.append(self.turn_start)
+        self.lock_current()
+        self.hold_used = False
+        self._begin_turn(self._take_next())
+
+    def lock_current(self) -> tuple[int, ...]:
+        """操作ミノを接地位置に固定し、揃った行を消す。消した行(消す前の行番号)を返す。
+
+        次のミノは出さない(読み筋の確認では、まだ見えていないミノを配ってはいけないため)。
+        """
         drop_to = self.ghost_row()
         if drop_to != self.row:
             self.last_rotation_kick = None  # 落下した: 最後の操作は回転ではない
@@ -350,8 +359,7 @@ class GameState:
             self.board.insert(0, self.overflow.pop() if self.overflow else [None] * COLS)
         self.lines_cleared += len(cleared)
         self._score_clear(len(cleared), spin)
-        self.hold_used = False
-        self._begin_turn(self._take_next())
+        return tuple(cleared)
 
     def _t_spin_kind(self) -> str | None:
         """固定する直前のTがTスピンか("full"/"mini")。3コーナー方式。"""
