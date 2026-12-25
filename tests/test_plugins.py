@@ -113,6 +113,28 @@ class TestPluginLoader(unittest.TestCase):
         files = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
         self.assertEqual(files, {"engines_plugin/plugin.py", "engines_plugin/bot/README.md", "engines_plugin/bot/build.bat"})
 
+    def test_puyo_engines_plugin_lists_only_built_engines(self) -> None:
+        """ぷよエンジンプラグインは、組み立てたエンジンだけを一覧に出し、まだのものは手順書の場所を説明に出す。"""
+        import shutil
+
+        source = Path(__file__).resolve().parent.parent / "plugins" / "puyo_engines"
+        folder = plugin_dir() / "puyo_engines"
+        shutil.copytree(source, folder, ignore=shutil.ignore_patterns("upstream", "*.exe", "__pycache__"))
+
+        manager = PluginManager.load()
+        self.assertEqual(manager.errors, {})
+        self.assertEqual(manager.engines("puyo"), [])
+        for name in ("lys", "ghoti"):
+            guide = f"puyo_engines/{name}/README.md"
+            self.assertIn(guide, manager.plugins[0].description)
+            self.assertTrue((plugin_dir() / guide).exists(), f"手順書が無い: {guide}")
+
+        (folder / "ghoti" / "ghoti.exe").write_bytes(b"")
+        plugin = PluginManager.load().plugins[0]
+        self.assertEqual([(e.name, e.args) for e in plugin.engines["puyo"]], [("ghoti", ("--think-frame", "9"))])
+        self.assertIn("puyo_engines/lys/README.md", plugin.description)
+        self.assertNotIn("puyo_engines/ghoti/README.md", plugin.description)
+
     def test_changes_on_disk_after_loading(self) -> None:
         """読み込んだ後に足した・書き換えた・消したプラグインに気づく(再起動を勧めるため)。"""
         import os

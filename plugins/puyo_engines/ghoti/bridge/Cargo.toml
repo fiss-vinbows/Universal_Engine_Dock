@@ -1,0 +1,12 @@
+[package]
+name = "ghoti-bridge"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+cpu = { path = "../upstream/cpu", package = "ghoti-cpu" }
+puyoai = { path = "../upstream/puyoai", package = "ghoti-puyoai" }
+serde_json = "1.0"
+
+[profile.release]
+lto = true
