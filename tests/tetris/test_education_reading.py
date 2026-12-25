@@ -394,6 +394,43 @@ class AdvisorReadingTest(unittest.TestCase):
         advisor.update(second.reset_same_sequence(), now=3.0)
         self.assertEqual([e.closed for e in engines], [True, True, False])
 
+    def test_undo_replays_the_remaining_turns(self) -> None:
+        # ブロックの減った盤面をそのまま渡すと、エンジンは図から外れたとみなして定跡をやめる
+        state = _practice("OIOIOIOIOI")
+        engine = ScriptedEngine(line=[])
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False)
+        for i in range(3):
+            advisor.update(state, now=float(i))
+            state.hard_drop()
+        advisor.update(state, now=3.0)
+        self.assertEqual((engine.boards, engine.twins), ([0, 4, 8, 12], []), "進む間は起動し直さない")
+        state.undo()
+        state.undo()
+        advisor.update(state, now=4.0)
+        (again,) = engine.twins
+        self.assertEqual((engine.closed, again.boards), (True, [0, 4, 4]))
+        self.assertIs(advisor._engine, again)
+        # 戻した直後に別の場所へ置いた(間に更新が無く、手番の数は同じ)場合も、置き直した方の局面だけを渡す
+        again.line = []
+        state.hard_drop()
+        advisor.update(state, now=5.0)
+        state.undo()
+        state.move_left()
+        state.hard_drop()
+        advisor.update(state, now=6.0)
+        self.assertEqual(again.twins[0].boards, [0, 4, 4, 8])
+
+    def test_undo_without_another_engine_keeps_the_current_one(self) -> None:
+        state = _practice("OIOIOIOI")
+        engine = ScriptedEngine()  # もう1つ起動できない
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False)
+        advisor.update(state, now=0.0)
+        state.hard_drop()
+        advisor.update(state, now=1.0)
+        state.undo()
+        advisor.update(state, now=2.0)
+        self.assertEqual((engine.boards, engine.closed, advisor.status), ([0, 4, 0], False, "AIが考えています…"))
+
     def test_both_engines_aim_at_the_same_opening(self) -> None:
         from unittest.mock import patch
 

@@ -452,7 +452,7 @@ class Advisor:
     _replay: LineReplay | None = None  # AIの読み筋を確かめている盤面
     _replay_at: float | None = None  # 次の手を読み筋用のエンジンに尋ねた時刻(尋ねていなければNone)
     _replay_plan: list | None = None  # 読み筋用のエンジンを使えない時に代わりに使う、応答に付いてきた先の手
-    _engine_log: list = field(default_factory=list)  # 今のエンジンに渡した局面(start_thinking の引数)を順に並べたもの
+    _engine_log: list = field(default_factory=list)  # 今のエンジンに渡した局面を順に並べたもの(手番の開始時点の Snapshot, start_thinking の引数)
     _reader: object = None  # 読み筋の2手目からを尋ねるエンジン(読んでいる間だけ動かす)
     _replay_done: bool = False  # 最終手まで確かめた(または、これ以上続かない)
     _reading: Reading | None = None
@@ -1326,12 +1326,33 @@ class Advisor:
         # 盤面・操作ミノ・HOLD・NEXT5まで(将来配列は渡さない)・HOLD済みか
         position = (board_state_for_engine(state), state.current, state.hold, list(state.visible_next()), state.hold_used)
         try:
+            engine = self._rewind_engine(state)
             engine.start_thinking(*position)
-            self._engine_log.append(position)
+            self._engine_log.append((state.turn_start, position))
             self._requested_at = now
             self.status = "AIが考えています…"
         except Exception as exc:  # noqa: BLE001
             self._fail(exc)
+
+    def _rewind_engine(self, state: GameState):  # noqa: ANN202
+        """一手戻した時は、同じ指定でエンジンを起動し直し、残っている手番の局面を渡し直す。返り値は使うエンジン。
+
+        エンジンは盤面の変わり方から定跡の進み具合を数えるので、ブロックの減った盤面をそのまま渡すと、
+        図から外れたとみなして定跡をやめてしまう。
+        """
+        turns = {id(snap) for snap in (*state.history, state.turn_start)}
+        kept = [entry for entry in self._engine_log if id(entry[0]) in turns]
+        if len(kept) == len(self._engine_log):
+            return self._engine
+        try:
+            engine = self._engine.twin()
+        except Exception:  # noqa: BLE001 - 起動し直せなければ、今のエンジンで続ける
+            return self._engine
+        self._close_engine()
+        self._engine, self._engine_log = engine, kept
+        for _snap, position in kept:
+            engine.start_thinking(*position)
+        return engine
 
     def _poll_engine(self, state: GameState) -> Recommendation | None:
         if self._engine is None:
@@ -1463,7 +1484,7 @@ class Advisor:
         """
         if self._reader is None:
             self._reader = self._engine.twin()
-            for position in self._engine_log:  # 定跡の進み具合を、提示に使うエンジンと同じにする
+            for _snap, position in self._engine_log:  # 定跡の進み具合を、提示に使うエンジンと同じにする
                 self._reader.start_thinking(*position)
         self._reader.start_thinking(board_state_for_engine(replay.sim), replay.queue[0], replay.sim.hold, replay.queue[1:], False)
 
