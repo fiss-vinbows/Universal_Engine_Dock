@@ -278,6 +278,10 @@ class ColdClearClient:
         if ready.get("type") != "ready":
             raise RuntimeError(f"{self.label}がルールを受理しませんでした: {ready}")
 
+    def twin(self) -> "ColdClearClient":
+        """同じ指定(実行ファイル・重み・開幕・引数)で、もう1つ起動する。"""
+        return type(self)(self.engine, self.opening, self.extra_args)
+
     def _reader_loop(self) -> None:
         assert self._proc.stdout is not None
         try:

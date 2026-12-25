@@ -39,7 +39,7 @@ class _FakeClient(FakeEngine):
 
     created: list = []
 
-    def __init__(self, engine=None) -> None:
+    def __init__(self, engine=None, opening=None) -> None:
         super().__init__()
         _FakeClient.created.append(engine)
 

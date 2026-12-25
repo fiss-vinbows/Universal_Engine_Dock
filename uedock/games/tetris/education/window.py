@@ -36,6 +36,7 @@ from uedock.games.tetris.education.advisor import (
     Advisor,
     Recommendation,
     candidate_templates,
+    practice_engine,
 )
 from uedock.games.tetris.engine.openers import TD_TEMPLATE_NAMES
 from uedock.games.tetris.education.reading import LineStep, Reading, place_text, stack_height
@@ -719,9 +720,7 @@ class PracticeWindow(QtWidgets.QWidget):
     # ---- AIのエンジン ----
     def _apply_engine(self) -> None:
         """シミュレーターのAIは常に同梱の KasugAI(別のエンジンへの切り替えは設けない)。"""
-        from uedock.games.tetris.engine.cold_clear_client import ColdClearClient
-
-        self.advisor.set_engine(lambda: ColdClearClient(None), AI_LABEL)  # None は同梱の KasugAI
+        self.advisor.set_engine(practice_engine, AI_LABEL)
 
     def _refresh_toggles(self, show: bool) -> None:
         keys = self.bindings

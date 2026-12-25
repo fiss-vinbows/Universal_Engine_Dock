@@ -231,20 +231,37 @@ def _random_lines(count: int) -> list[list[R.LineStep]]:
 
 
 class ScriptedEngine:
-    """尋ねられた局面ごとに、決めておいた読み筋を順に返す。"""
+    """尋ねられた局面ごとに、決めておいた答えを順に返す。
 
-    def __init__(self, *answers: ColdClearMove | None) -> None:
+    line: 読み筋用にもう1つ起動した時(twin)に、そのエンジンが返す答え。None なら起動できない。
+    """
+
+    def __init__(self, *answers: ColdClearMove | None, line: list[ColdClearMove | None] | None = None) -> None:
         self.answers = list(answers)
+        self.line = line
         self.started: list[tuple] = []
+        self.boards: list[int] = []  # 渡された盤面のマスの数
+        self.twins: list[ScriptedEngine] = []
+        self.replayed = 0  # twin が最初に受け取るはずの、これまでの局面の数
+        self.closed = False
+
+    def twin(self) -> ScriptedEngine:
+        if self.line is None:
+            raise FileNotFoundError("起動できない")
+        self.twins.append(ScriptedEngine(*self.line))
+        self.twins[-1].replayed = len(self.started)
+        return self.twins[-1]
 
     def start_thinking(self, board, current, hold, next_queue, disallow_hold=False) -> None:
         self.started.append((current, hold, tuple(next_queue), disallow_hold))
+        self.boards.append(sum(cell is not None for row in board.grid for cell in row))
 
     def poll_suggestion(self, _current):
-        return self.answers[len(self.started) - 1] if len(self.started) <= len(self.answers) else None
+        index = len(self.started) - self.replayed - 1
+        return self.answers[index] if index < len(self.answers) else None
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
 def _move(*moves: tuple[str, int, int], use_hold: bool = False, aim: str | None = None) -> ColdClearMove:
@@ -273,11 +290,11 @@ def _practice(pieces: str) -> GameState:
     return state
 
 
-def _run(advisor: Advisor, state: GameState) -> list[R.Reading | None]:
+def _run(advisor: Advisor, state: GameState, start: float = 0.0) -> list[R.Reading | None]:
     """0.1秒ごとに更新し、その時々の読み筋を返す。"""
     out = []
-    for i in range(40):
-        advisor.update(state, now=i * 0.1)
+    for i in range(80):
+        advisor.update(state, now=start + i * 0.1)
         out.append(advisor.reading(state))
     return out
 
@@ -288,53 +305,137 @@ class AdvisorReadingTest(unittest.TestCase):
         advisor.reading_enabled = True
         return advisor
 
-    def test_rest_of_the_next_is_asked_until_the_last_piece(self) -> None:
-        # HOLD が空のまま5手で止まる読み筋: 残った NEXT の1個を尋ね直して6手目までつなぐ
+    def test_each_move_is_asked_on_another_engine(self) -> None:
+        # 1手目の応答に付いてくる先の手(O を上に積む仮の置き方)は使わず、1手置くごとに尋ねた答えでつなぐ
         state = _practice("OOOOOI")
-        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0), ("O", 4, 0), ("O", 6, 0), ("O", 0, 2), aim="積み込み\n形を整える"), _move(("I", 4, 2)))
+        line = [_move(("O", 2, 0), ("O", 0, 4)), _move(("O", 4, 0)), _move(("O", 6, 0)), _move(("O", 0, 2)), _move(("I", 4, 2))]
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 0, 2), ("O", 0, 4), aim="積み込み\n形を整える"), line=line)
         advisor = self._advisor(engine)
         readings = _run(advisor, state)
-        self.assertEqual(engine.started, [("O", None, ("O", "O", "O", "O", "I"), False), ("I", None, (), False)])
-        partial = next(r for r in readings if r is not None)
-        self.assertEqual((len(partial.steps), partial.pending), (5, True))
+        self.assertEqual(engine.started, [("O", None, ("O", "O", "O", "O", "I"), False)], "提示に使うエンジンに仮の局面を渡した")
+        (reader,) = engine.twins
+        self.assertEqual(reader.started[0], engine.started[0], "これまでの局面を渡していない")
+        self.assertEqual([(q[0], *q[2]) for q in reader.started[1:]], [tuple("OOOOI"[i:]) for i in range(5)])
+        self.assertEqual(reader.boards, [0, 4, 8, 12, 16, 20])
+        self.assertTrue(reader.closed, "読み終えたのに動かし続けている")
+        self.assertFalse(engine.closed)
+        shown = [(len(r.steps), r.pending) for r in readings if r is not None]
+        self.assertEqual(sorted(set(shown)), [(n, n < 6) for n in range(1, 7)], "1手ずつ増えていない")
         last = readings[-1]
-        self.assertEqual(([s.piece for s in last.steps], last.pending), (list("OOOOOI"), False))
+        self.assertEqual([s.cells for s in last.steps][:4], [_flat("O", c).cells for c in (0, 2, 4, 6)])
         self.assertEqual(last.engine_aim, "積み込み / 形を整える")
         rec = advisor.update(state, now=9.0)
         self.assertEqual((rec.cells, rec.steps), (last.steps[0].cells, last.steps[0].path), "1手目が提示と違う")
         self.assertEqual(len(last.guide), 6)
 
+    def test_shown_moves_do_not_change_while_reading(self) -> None:
+        line = [_move(("O", c, 0)) for c in (2, 4, 6)] + [_move(("O", 0, 2)), _move(("I", 4, 2))]
+        readings = [r for r in _run(self._advisor(ScriptedEngine(_move(("O", 0, 0)), line=line)), _practice("OOOOOI")) if r is not None]
+        for before, after in zip(readings, readings[1:]):
+            self.assertEqual(after.steps[: len(before.steps)], before.steps)
+
     def test_after_hold_the_rest_is_asked_with_the_real_hold(self) -> None:
-        # HOLD 済みの局面では、エンジンの窓口が HOLD を操作ミノに差し替える。その読み筋の2手目からは使わない
+        # HOLD 済みの局面では、エンジンの窓口が HOLD を操作ミノに差し替える。2手目からは本物の HOLD で尋ねる
         state = _practice("IOOOOOO")
         state.use_hold()
         self.assertEqual((state.current, state.hold), ("O", "I"))
-        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0)), _move(("I", 2, 0), ("O", 6, 0), ("O", 0, 2), ("O", 2, 1), ("O", 4, 1)))
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0)), line=[_move(("I", 2, 0)), _move(("O", 6, 0))])
         last = _run(self._advisor(engine), state)[-1]
-        self.assertEqual(engine.started[0], ("O", "I", ("O",) * 5, True))
-        self.assertEqual(engine.started[1], ("O", "I", ("O",) * 4, False), "本物の HOLD で尋ね直していない")
+        self.assertEqual(engine.started, [("O", "I", ("O",) * 5, True)])
+        self.assertEqual(engine.twins[0].started[1], ("O", "I", ("O",) * 4, False), "本物の HOLD で尋ねていない")
         self.assertEqual([(s.piece, s.use_hold) for s in last.steps][:2], [("O", False), ("I", True)])
 
-    def test_bad_line_is_cut_and_does_not_loop(self) -> None:
-        # 2手目が重なる場所で、尋ね直しても答えが無い: 1手目だけを出して終わる
-        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 0, 0)))
-        last = _run(self._advisor(engine), _practice("OOOOOI"))[-1]
-        self.assertEqual((len(last.steps), last.pending, len(engine.started)), (1, False, 2))
+    def test_unplayable_or_missing_answer_ends_the_line(self) -> None:
+        for answer in (_move(("O", 0, 0)), None):  # 置けない場所 / 答えが来ない
+            engine = ScriptedEngine(_move(("O", 0, 0)), line=[answer])
+            last = _run(self._advisor(engine), _practice("OOOOOI"))[-1]
+            self.assertEqual((len(last.steps), last.pending, len(engine.twins)), (1, False, 1))
+            self.assertTrue(engine.twins[0].closed)
+
+    def test_late_answer_is_waited_for(self) -> None:
+        engine = ScriptedEngine(_move(("O", 0, 0)), line=[None])
+        advisor, state = self._advisor(engine), _practice("OOOOOI")
+        _run(advisor, state)
+        advisor._reset_line()
+        for i in range(12):
+            advisor.update(state, now=20 + i * 0.1)
+        self.assertTrue(advisor.reading(state).pending, "答えが遅いだけで終えている")
+        engine.twins[-1].answers = [_move(("O", 2, 0))]
+        for i in range(12, 15):
+            advisor.update(state, now=20 + i * 0.1)
+        self.assertEqual(len(advisor.reading(state).steps), 2)
+
+    def test_without_another_engine_the_answer_is_used(self) -> None:
+        # もう1つ起動できない時は、1手目の応答に付いてきた先の手で代える(提示は止めない)
+        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0), ("O", 4, 0)))
+        advisor, state = self._advisor(engine), _practice("OOOOOI")
+        last = _run(advisor, state)[-1]
+        self.assertEqual((len(last.steps), last.pending), (3, False))
+        self.assertIsNotNone(advisor.update(state, now=9.0))
+        self.assertEqual((advisor.status, engine.closed), ("", False))
+
+    def test_new_sequence_restarts_the_engine(self) -> None:
+        # 1手も置かずに配列を替えると盤面は空のままで、エンジンは前の配列で選んだ定跡を続けてしまう
+        engines: list[ScriptedEngine] = []
+
+        def start() -> ScriptedEngine:
+            engines.append(ScriptedEngine(_move(("O", 0, 0)), _move(("O", 2, 0)), line=[]))
+            return engines[-1]
+
+        advisor = Advisor(engine_factory=start, opener_enabled=False)
+        first = GameState.new(55)
+        advisor.update(first, now=0.0)
+        first.hard_drop()
+        advisor.update(first, now=1.0)
+        self.assertEqual((len(engines), len(engines[0].started)), (1, 2), "同じ練習の間は起動し直さない")
+        second = first.reset_new_sequence(56)
+        advisor.update(second, now=2.0)
+        self.assertEqual(([e.closed for e in engines], len(engines[1].started)), ([True, False], 1))
+        advisor.update(second.reset_same_sequence(), now=3.0)
+        self.assertEqual([e.closed for e in engines], [True, True, False])
+
+    def test_both_engines_aim_at_the_same_opening(self) -> None:
+        from unittest.mock import patch
+
+        from uedock.games.tetris.education.advisor import practice_engine
+        from uedock.games.tetris.engine import cold_clear_client
+
+        class Client(cold_clear_client.ColdClearClient):
+            def __init__(self, engine=None, opening=None, extra_args=None) -> None:
+                self.engine, self.opening, self.extra_args = engine, opening, list(extra_args or [])
+
+        with patch.object(cold_clear_client, "ColdClearClient", Client):
+            started = [practice_engine() for _ in range(60)]
+        self.assertEqual({e.opening for e in started}, {"td", "plain"})
+        for e in started:
+            self.assertEqual((e.twin().engine, e.twin().opening, e.twin().extra_args), (e.engine, e.opening, e.extra_args))
 
     def test_disabled_reading_asks_nothing_more(self) -> None:
-        engine = ScriptedEngine(_move(("O", 0, 0)), _move(("O", 2, 0)))
-        advisor = self._advisor(engine)
+        engine = ScriptedEngine(_move(("O", 0, 0)), line=[_move(("O", 2, 0))])
+        advisor, state = self._advisor(engine), _practice("OOOOOI")
         advisor.reading_enabled = False
-        self.assertEqual(set(_run(advisor, _practice("OOOOOI"))), {None})
-        self.assertEqual(len(engine.started), 1)
+        self.assertEqual(set(_run(advisor, state)), {None})
+        self.assertEqual((len(engine.started), engine.twins), (1, []))
+        # 読んでいる途中で隠したら止め、また出したら同じ手番でも最初から読む
+        advisor.reading_enabled = True
+        for i in range(4):
+            advisor.update(state, now=20 + i * 0.1)
+        advisor.reading_enabled = False
+        advisor.update(state, now=21.0)
+        self.assertEqual([t.closed for t in engine.twins], [True])
+        advisor.reading_enabled = True
+        self.assertEqual(len(_run(advisor, state, 30.0)[-1].steps), 2)
 
     def test_next_turn_starts_over(self) -> None:
         state = _practice("OOOOOIO")
-        advisor = self._advisor(ScriptedEngine(_move(("O", 0, 0)), None, _move(("O", 4, 0)), None))
+        engine = ScriptedEngine(_move(("O", 0, 0)), _move(("O", 0, 0)), line=[_move(("O", 2, 0))])
+        advisor = self._advisor(engine)
         self.assertIsNotNone(_run(advisor, state)[-1])
         state.hard_drop()
         advisor.update(state, now=10.0)
         self.assertIsNone(advisor.reading(state), "前の手番の読み筋が残っている")
+        _run(advisor, state, 11.0)
+        self.assertEqual(engine.twins[1].started[:2], engine.started, "次の手番では、置いた手までの局面を渡し直す")
 
 
 class ReadingWindowTest(unittest.TestCase):
@@ -347,12 +448,13 @@ class ReadingWindowTest(unittest.TestCase):
 
     def _show(self, window: PracticeWindow, state: GameState) -> None:
         window._replace_state(state)
-        for i in range(40):
+        for i in range(80):
             window.advisor.update(state, now=1000.0 + i * 0.1)
         window.refresh()
 
     def test_panel_lists_every_move_and_the_reasons(self) -> None:
-        engine = ScriptedEngine(_move(("O", 0, 0), ("O", 2, 0), ("O", 4, 0), ("O", 6, 0), ("O", 0, 2)), _move(("I", 4, 2)))
+        line = [_move(("O", c, up)) for c, up in ((2, 0), (4, 0), (6, 0), (0, 2))] + [_move(("I", 4, 2))]
+        engine = ScriptedEngine(_move(("O", 0, 0)), line=line)
         window = self._window(engine)
         engine.started.clear()
         self._show(window, _practice("OOOOOI"))
