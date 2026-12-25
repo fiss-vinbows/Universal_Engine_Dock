@@ -53,6 +53,10 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "noel.toml", "kasugai/noel.toml"),
     # 打ち方 birds の重み(KasugAI v1.2.3 Birds = Noel + 中盤でも C4W を組み直す仕組みなど。2026-12-19)
     (WORK / "TetrisAI" / "config" / "weights" / "birds.toml", "kasugai/birds.toml"),
+    # 打ち方 garruk の重み(KasugAI v1.2.4 Garruk = Birds + 長い REN を切らないなど、実機で見つかった癖の直し。2026-12-20)
+    (WORK / "TetrisAI" / "config" / "weights" / "garruk.toml", "kasugai/garruk.toml"),
+    # 打ち方 fenrir の重み(KasugAI v1.3.0 Fenrir = Garruk から学習し直し、まだ見えていない NEXT の予測を足した重み。2026-12-24)
+    (WORK / "TetrisAI" / "config" / "weights" / "fenrir.toml", "kasugai/fenrir.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
     # tetris_c3.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
@@ -81,7 +85,8 @@ ENGINE_LICENSES: list[tuple[Path, str]] = [
 # KasugAI の実行ファイルに入る Rust のライブラリ(TetrisAI/Cargo.lock の版のライセンス文を集める)
 KASUGAI_LOCK = WORK / "TetrisAI" / "Cargo.lock"
 KASUGAI_CRATES = ["serde", "serde_core", "serde_json", "serde_spanned", "itoa", "memchr", "zmij", "toml", "toml_datetime", "toml_edit",
-                  "toml_write", "winnow", "indexmap", "hashbrown", "equivalent"]
+                  "toml_write", "winnow", "indexmap", "hashbrown", "equivalent",
+                  "rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"]
 CARGO_SOURCES = Path.home() / ".cargo" / "registry" / "src"
 
 # exe に入れるパッケージと、そのライセンス文の入った dist-info の名前(先頭一致)
