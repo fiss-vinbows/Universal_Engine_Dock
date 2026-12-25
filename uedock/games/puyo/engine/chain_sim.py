@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+from itertools import combinations_with_replacement
 
 from ..vision.cell_classifier import EMPTY, GAME_COLORS, GARBAGE
 from .puyo_field import COLS, ROWS
@@ -17,6 +19,9 @@ from .puyo_field import COLS, ROWS
 COLOR_BONUS = (0, 0, 3, 6, 12, 24)
 GROUP_BONUS = (0, 0, 0, 0, 0, 2, 3, 4, 5, 6, 7, 10)
 POWER = (0, 8, 16, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 512)
+
+# 同時消しの色数を点数から割り出す時に考える、1段で消える個数の上限
+MAX_SINGLE_CLEAR = 18
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,32 @@ class ChainResult:
     final: list[list[str]]  # 連鎖後の盤面
     step_cleared: tuple[int, ...] = ()  # 段ごとに消えた個数(おじゃま込み)
     step_totals: tuple[int, ...] = ()  # 各段が終わった時点の点数の合計(ゲームの点数表示と段ごとに比べる)
+
+
+def _points(count: int, power: int, colors: int, group_bonus: int) -> int:
+    """1段の点数。count は消えた色ぷよの個数、group_bonus は連結ボーナスの合計。"""
+    return count * 10 * max(1, min(999, power + COLOR_BONUS[min(colors, 5)] + group_bonus))
+
+
+@lru_cache(maxsize=1)
+def _single_score_colors() -> dict[int, set[int]]:
+    """1連鎖の点数 → その点数になる消し方の色数(すべて)。"""
+    out: dict[int, set[int]] = {}
+    for groups in range(1, MAX_SINGLE_CLEAR // 4 + 1):
+        for sizes in combinations_with_replacement(range(4, MAX_SINGLE_CLEAR + 1), groups):
+            if sum(sizes) > MAX_SINGLE_CLEAR:
+                continue
+            bonus = sum(GROUP_BONUS[min(11, n)] for n in sizes)
+            for colors in range(1, groups + 1):
+                out.setdefault(_points(sum(sizes), POWER[0], colors, bonus), set()).add(colors)
+    return out
+
+
+def simultaneous_colors(steps: int, score: int) -> int:
+    """1連鎖の点数から、同時に消える色の数(2以上)を割り出す。1色の時・2連鎖以上・点数だけでは決まらない時は 0。
+    エンジンの応答には連鎖数と点数しか無いので、点数の規則から逆に求める(例: 450点 = 9個×10×(2色 3 + 5個の連結 2))。"""
+    colors = _single_score_colors().get(score, set()) if steps == 1 else set()
+    return max(colors) if len(colors) == 1 and max(colors) >= 2 else 0
 
 
 def _groups(cells: list[list[str]]) -> list[list[tuple[int, int]]]:
@@ -84,7 +115,7 @@ def pop_step(board: list[list[str]], step: int) -> tuple[list[list[str]], int, i
             if 1 <= ny < ROWS and 0 <= nx < COLS and board[ny][nx] == GARBAGE:
                 garbage.add((ny, nx))
     power = POWER[min(step, len(POWER) - 1)]
-    points = len(pop) * 10 * max(1, min(999, power + COLOR_BONUS[min(len(colors), 5)] + group_bonus))
+    points = _points(len(pop), power, len(colors), group_bonus)
     after = [row[:] for row in board]
     for y, x in pop | garbage:
         after[y][x] = EMPTY

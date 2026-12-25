@@ -99,6 +99,10 @@ def _phrase(text: str) -> str:
 
 def to_english(line: str) -> str:
     """パネルの1行を英語にする。訳の無い行はそのまま返す。"""
+    # 「潰し 2色同時 450点」は「潰し 1連鎖 450点」の連鎖数を置き換えた形なので、元の形で訳してから戻す
+    m = re.search(r"(\d)色同時(?= [\d,]+点)", line)
+    if m:
+        return to_english(line.replace(m.group(0), "1連鎖", 1)).replace("1-chain", f"{m.group(1)}-color clear", 1)
     for ja, en in _PREFIXES:
         if line.startswith(ja):
             return en + _phrase(line[len(ja):])

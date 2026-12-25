@@ -12,6 +12,7 @@ from PyQt6 import QtGui, QtWidgets  # noqa: E402
 
 from uedock.games.puyo.capture.calibrate import load_calibration  # noqa: E402
 from uedock.games.puyo.engine.ama_client import AttackInfo, FieldAnalysis  # noqa: E402
+from uedock.games.puyo.engine.chain_sim import simultaneous_colors  # noqa: E402
 from uedock.games.puyo.overlay.renderer import (  # noqa: E402
     OverlayDrawData,
     OverlayLayout,
@@ -51,6 +52,21 @@ class PanelLinesTest(unittest.TestCase):
         lines = format_panel_lines(data)
         self.assertEqual(lines[1], "この手で 6連鎖 10,420点")
         self.assertEqual(lines[2], "7連鎖 17,700点")
+
+    def test_simultaneous_clear_is_explained(self) -> None:
+        # 1連鎖で2色を同時に消す時は、連鎖数の代わりに「2色同時」と出す
+        mine = _analysis(10, 45720)
+        mine.max.frame = 1
+        mine.harass = AttackInfo(count=1, score=450, garbage=6, x=0, rotation="UP", frame=2, all_clear=False)
+        data = OverlayDrawData((12, 0), (11, 0), "red", "yellow", "build", mine, _analysis(1, 240), fire_chain=(1, 450))
+        self.assertEqual(format_panel_lines(data)[1:], [
+            "この手で 2色同時 450点", "10連鎖 45,720点 @2", "  潰し 2色同時 450点", "2色同時 240点"])
+        self.assertEqual([line for line, _ in panel_lines(data, "en")][3:], ["  Harass: 2-color clear 450 pts", "2-color clear 240 pts"])
+
+    def test_simultaneous_colors(self) -> None:
+        for score, colors in ((40, 0), (100, 0), (180, 0), (400, 0), (240, 2), (360, 2), (450, 2), (700, 0)):  # 700点は1色10個でもなる
+            self.assertEqual(simultaneous_colors(1, score), colors, score)
+        self.assertEqual(simultaneous_colors(2, 450), 0)
 
     def test_form_line(self) -> None:
         data = OverlayDrawData((12, 0), (11, 0), "red", "yellow", "build", form="移行: 弥生時代 → フキゲンGTR")

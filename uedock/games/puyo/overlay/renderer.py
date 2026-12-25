@@ -22,6 +22,7 @@ from PyQt6 import QtCore, QtGui
 
 from ..capture.geometry import BoardGeometry
 from ..engine.ama_client import LABEL_TEXT_JA, FieldAnalysis
+from ..engine.chain_sim import simultaneous_colors
 from ..engine.puyo_field import COLS, VISIBLE_ROWS
 from ..vision.cell_classifier import EMPTY, GARBAGE
 from .panel_text_en import to_english
@@ -214,6 +215,13 @@ def _draw_dot(
     painter.drawEllipse(center, radius, radius)
 
 
+def _name_simultaneous(text: str, count: int, score: int) -> str:
+    """1連鎖で2色以上を同時に消す時は、行の「1連鎖」を「2色同時」にする(1連鎖なのに点数が高い理由が分かるように)。
+    後ろに書き足すとパネルの幅を超えて折り返すので、置き換える。"""
+    colors = simultaneous_colors(count, score)
+    return text.replace("1連鎖", f"{colors}色同時", 1) if colors else text
+
+
 def _format_analysis(a: FieldAnalysis | None, firing: tuple[int, int, bool] | None = None, show_now: bool = False) -> list[str]:
     # 自分・相手は文字色で分かるので「自分」「相手」の見出しとおじゃまの個数は出さない
     if firing is not None:
@@ -226,15 +234,15 @@ def _format_analysis(a: FieldAnalysis | None, firing: tuple[int, int, bool] | No
         return ["--"]
     # 撃てる最大が先の手(ネクスト・ネクネクを置いてから)で撃つ連鎖なら「@何手目」を添え、show_now なら今撃てる連鎖も出す
     later = a.max.count > 0 and a.max.frame > 0
-    lines = [f"{a.max.count}連鎖 {a.max.score:,}点" + (f" @{a.max.frame + 1}" if later else "")]
+    lines = [_name_simultaneous(f"{a.max.count}連鎖 {a.max.score:,}点", a.max.count, a.max.score) + (f" @{a.max.frame + 1}" if later else "")]
     if show_now and later and 0 < a.immediate.count < a.max.count:
-        lines.append(f"  今撃つと {a.immediate.count}連鎖 {a.immediate.score:,}点")
+        lines.append(_name_simultaneous(f"  今撃つと {a.immediate.count}連鎖 {a.immediate.score:,}点", a.immediate.count, a.immediate.score))
     # 「N連鎖」は見えている組ぷよ(ネクネクまで)で撃てる最大なので、発火の色が来ていなければ組んでいる本線より小さく出る
     # その時は組んでいる連鎖を別の行に出す
     if a.potential_chain > a.max.count:
-        lines.append(f"  組んでいる {a.potential_chain}連鎖 {a.potential:,}点")
+        lines.append(_name_simultaneous(f"  組んでいる {a.potential_chain}連鎖 {a.potential:,}点", a.potential_chain, a.potential))
     if 0 < a.harass.count < a.max.count:
-        lines.append(f"  潰し {a.harass.count}連鎖 {a.harass.score:,}点")
+        lines.append(_name_simultaneous(f"  潰し {a.harass.count}連鎖 {a.harass.score:,}点", a.harass.count, a.harass.score))
     return lines
 
 
@@ -249,7 +257,7 @@ def panel_slots(data: OverlayDrawData, language: str = "ja") -> list[tuple[str, 
         "move": (f"提案: {label}", PANEL_TEXT_COLOR),
         # 自分の「N連鎖」(青の行)は手持ちで組める最大であり、実際に発火する連鎖とは異なることがある
         # 違うので、置くと起きる連鎖を別に出す
-        "fire": (f"この手で {data.fire_chain[0]}連鎖 {data.fire_chain[1]:,}点" if data.fire_chain[0] > 0 else "", PANEL_TEXT_COLOR),
+        "fire": (_name_simultaneous(f"この手で {data.fire_chain[0]}連鎖 {data.fire_chain[1]:,}点", *data.fire_chain) if data.fire_chain[0] > 0 else "", PANEL_TEXT_COLOR),
         "note": (data.note, PANEL_TEXT_COLOR),
         "form": (data.form, PANEL_TEXT_COLOR),
         "plan": (data.plan_text, PANEL_TEXT_COLOR),
