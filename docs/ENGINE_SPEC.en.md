@@ -263,6 +263,22 @@ Our own format (the one YamaNEKO uses). **Each request is completed by one line 
 > The executable of the public [ama](https://github.com/citrus610/ama) does not talk this format.
 > To use ama, write a program (bridge) that calls ama's search and talks this format, and register that.
 
+### Using ghoti and lys
+
+[ghoti](https://github.com/morioprog/ghoti) and [lys](https://github.com/citrus610/lys) (both MIT License) do not work as they are.
+The bundled "Puyo engines" plugin has a `build.bat` for each that builds a working version on your PC.
+
+1. Install the compiler
+   - **ghoti** — [Rust](https://www.rust-lang.org/tools/install). If the installer offers the Visual Studio C++ components, install them too. The CPU must support AVX2 and BMI2
+   - **lys** — run this in PowerShell (about 1 GB)
+
+     ```powershell
+     winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+     ```
+
+2. Double-click `plugins/puyo_engines/ghoti/build.bat` or `plugins/puyo_engines/lys/build.bat`. It downloads the source, builds it and checks that it answers (messages are in Japanese; the last line in green means success)
+3. Restart the dock and choose `ghoti` or `lys`. You do not need "Register engines…"
+
 ### Flow
 
 ```

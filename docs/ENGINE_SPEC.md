@@ -256,6 +256,13 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 > 公開されている [ama](https://github.com/citrus610/ama) の実行ファイルは、この形式では話しません。
 > ama を使うには、ama の探索を呼び出してこの形式で話すプログラム(ブリッジ)を作り、そちらを登録してください。
 
+### ghoti・lys を使う
+
+[ghoti](https://github.com/morioprog/ghoti) と [lys](https://github.com/citrus610/lys)(どちらも MIT License)は、配布元のままでは動きません。
+標準プラグイン「ぷよエンジン」に、自分の PC で動く形に組み立てる `build.bat` が入っています
+([ghoti の手順](../plugins/puyo_engines/ghoti/README.md)・[lys の手順](../plugins/puyo_engines/lys/README.md))。
+組み立てて起動し直すと一覧に出るので、「エンジンの登録…」での追加は要りません。
+
 ### 流れ
 
 ```

@@ -73,6 +73,8 @@ Universal Engine Dock は、**ゲームとエンジンの間の口を揃える**
 ([登録のしかた](docs/ENGINE_SPEC.md#cold-clear-2-を使う))。
 [lemon-tea-2](https://github.com/citrus610/lemon-tea-2)(MIT License)は、標準プラグイン「TBP エンジン」の手順で自分の PC で組み立てると使えます
 ([手順](plugins/tbp_engines/lemon-tea-2/README.md))。エンジンの本体は配布物に入っていません。
+ぷよは、[ghoti](https://github.com/morioprog/ghoti) と [lys](https://github.com/citrus610/lys)(どちらも MIT License)を、標準プラグイン「ぷよエンジン」の手順で
+自分の PC で組み立てると使えます([ghoti の手順](plugins/puyo_engines/ghoti/README.md)・[lys の手順](plugins/puyo_engines/lys/README.md))。こちらも本体は配布物に入っていません。
 YamaNEKO は、盤面処理に [ama](https://github.com/citrus610/ama) の core(MIT License)を使っています。
 動かすには BMI2 命令のある CPU(Intel は第4世代 Core 以降、AMD は Ryzen 以降が目安)が要ります。
 

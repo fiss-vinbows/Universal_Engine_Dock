@@ -4,7 +4,8 @@
 このプラグインは、エンジンごとに入出力をつなぐプログラム(ブリッジ)を持つ。手の選び方は配布元のまま変えない。
 有効にすると、組み立てたエンジンが一覧に並ぶ(「エンジンの登録」に同じ名前があれば、登録の方を使う)。
 
-エンジンの本体と実行ファイルは入れず、利用者が自分の PC で組み立てる(手順は <エンジンの名前>/README.md)。
+標準プラグインとして配布物に入れる。ただしエンジンの本体と実行ファイルは入れず、利用者が自分の PC で組み立てる
+(手順は <エンジンの名前>/README.md。手元で組み立てたものは tools/build_exe.py の PLUGIN_IGNORE で除く)。
 エンジンを足す時は、このフォルダに <エンジンの名前>/ を作ってブリッジ・手順書・組み立てのスクリプトを置き、ENGINES に1行足す。
 組み立てのスクリプトの共通部分は build_common.ps1。
 """
@@ -40,7 +41,6 @@ PLUGIN = Plugin(
     id="puyo_engines",
     name=NAME,
     description=DESCRIPTION,
-    distributable=False,  # 実機で確かめるまで配布物に入れない。標準プラグインにする時に外す
     engines={"puyo": BUILT},
     translations={"en": Catalog({NAME: "Puyo engines", DESCRIPTION: DESCRIPTION_EN})},
 )

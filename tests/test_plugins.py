@@ -124,6 +124,7 @@ class TestPluginLoader(unittest.TestCase):
         manager = PluginManager.load()
         self.assertEqual(manager.errors, {})
         self.assertEqual(manager.engines("puyo"), [])
+        self.assertTrue(manager.plugins[0].distributable, "標準プラグインなのに配布物に入らない")
         for name in ("lys", "ghoti"):
             guide = f"puyo_engines/{name}/README.md"
             self.assertIn(guide, manager.plugins[0].description)
