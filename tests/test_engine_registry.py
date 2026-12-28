@@ -101,6 +101,18 @@ class TestRegistry(unittest.TestCase):
         self.assertTrue(registry.add_bundled(modes().values()))
         self.assertEqual([e.exe for e in registry.for_game("puyo")], ["新しい版.exe"])
 
+    def test_missing_bundled_weights_go_back_to_the_default(self) -> None:
+        here = Path(__file__)
+        mode = GameMode("tetris", "テトリス", builtin_engines=(EngineSpec("KasugAI", EXE, weights=here),))
+        gone = str(here.parent / "無くなった重み.toml")
+        registry = Registry([EngineEntry("tetris", "KasugAI", str(EXE), ["--x"], gone)])
+        self.assertTrue(registry.fix_missing_weights([mode]))
+        self.assertEqual((registry.engines[0].spec().weights, registry.engines[0].args), (here, ["--x"]))
+        self.assertFalse(registry.fix_missing_weights([mode]), "ある重みを替えた")
+        # 実行ファイルを差し替えた登録は変えない
+        registry = Registry([EngineEntry("tetris", "KasugAI", "C:/新しい版/tetrisai-bot.exe", [], gone)])
+        self.assertFalse(registry.fix_missing_weights([mode]))
+
     def test_paths_inside_the_app_folder_are_relative(self) -> None:
         from uedock.engine_registry import portable_path, resolve_path
         from uedock.paths import app_root

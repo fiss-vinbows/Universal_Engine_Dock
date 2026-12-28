@@ -50,6 +50,7 @@ MODE = GameMode(
     id="puyo",
     name="ぷよ",
     engine_protocol="ぷよの規格(docs/ENGINE_SPEC.md)の標準入出力 JSON で話す実行ファイル",
+    uses_weights=False,
     builtin_engines=(YAMANEKO,),
     start_assist=_start_assist,
     side_panel=_side_panel,

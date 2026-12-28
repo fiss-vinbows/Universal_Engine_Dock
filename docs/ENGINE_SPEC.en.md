@@ -58,6 +58,7 @@ While they use the files in the release, "(bundled)" is shown after the name.
 
 - **Use a new version** — select it in the list, press "Change…" and choose the executable of the new version.
   The name stays the same, so the choices on the main window are kept. Answer "No" to keep the current weights
+- **Change only the weights** — select it in the list and press "Weights…" (Tetris engines only)
 - **Go back to the release's files** — press "Restore bundled". This also brings them back if you removed them
 - **Remove** — press "Remove". A removed bundled engine is not added again at the next start
 
@@ -77,6 +78,36 @@ Writing arguments:
 - `\` is special, so write paths with `/` (example: `--weights "C:/my engine/w.json"`)
 
 If a Tetris engine does not know `--config`, answer "No" to the weights.
+
+### Weights list file
+
+An engine with many weights files can put `weights.json` in the same folder as them. The "Weights…" window then lists them by name with descriptions.
+The folder of the executable is searched first, then the folder of the current weights. Without the file, weights are chosen as files.
+
+```json
+{
+  "format": 1,
+  "weights": [
+    {"file": "alice.toml", "name": "Alice", "version": "v1.3.1", "date": "2026-12-31", "group": "main", "recommended": true,
+     "description": "短い説明", "description_en": "Short description"},
+    {"file": "defense.toml", "name": "守り重視", "name_en": "Defensive", "group": "main", "description": "…"},
+    {"file": "fenrir.toml", "name": "Fenrir", "version": "v1.3.0", "group": "past", "description": "…"}
+  ]
+}
+```
+
+| Item | Required | Content |
+|---|---|---|
+| `format` | Yes | `1` |
+| `file` | Yes | Name of a weights file in the same folder (no folders). Items whose file is missing are not shown |
+| `name` | | Name to show. The file name if omitted |
+| `version`, `date` | | Version and release date |
+| `group` | | `main` is always visible, `past` goes into the collapsed "Past versions". `past` if omitted |
+| `recommended` | | `true` shows "Recommended" (it does not change the choice) |
+| `description` | | Shown when selected. HTML cannot be used |
+| `name_en`, `description_en` | | Used when the display language is not Japanese. `name` and `description` if omitted |
+
+They are listed in the order written.
 
 ### Engines written in Python and so on
 
@@ -113,7 +144,7 @@ Registrations are kept in `config/engines.json`. You may edit it directly while 
   "engines": [
     {"game": "puyo", "name": "YamaNEKO", "exe": "engines/yamaneko/engine/bin/yamaneko-bridge.exe", "args": [], "weights": "", "mixed": false},
     {"game": "puyo", "name": "My Puyo AI", "exe": "C:/bots/mypuyo.exe", "args": [], "weights": "", "mixed": false},
-    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/run16.toml", "mixed": false},
+    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/alice.toml", "mixed": false},
     {"game": "tetris", "name": "My Bot", "exe": "C:/bots/mybot.exe", "args": ["--threads", "4"], "weights": "", "mixed": false}
   ],
   "bundled": ["puyo/YamaNEKO", "tetris/KasugAI"]

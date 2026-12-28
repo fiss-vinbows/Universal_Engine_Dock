@@ -59,6 +59,7 @@ Universal Engine Dock(以下「本体」)に、自作・公開のぷよぷよ・
 
 - **新しい版に差し替える** — 一覧で選んで「変更…」を押し、新しい版の実行ファイルを選ぶ。
   名前は変わらないので、メイン画面の選択はそのまま残ります。重みは「いいえ」で今のまま使います
+- **重みだけを替える** — 一覧で選んで「重み…」を押す(テトリスのエンジンだけ)
 - **配布物のものに戻す** — 「同梱に戻す」を押す。消してしまった時も戻ります
 - **消す** — 「削除」を押す。消した同梱のエンジンは、次に起動しても入れ直しません
 
@@ -78,6 +79,36 @@ YamaNEKO だけの設定(配ぷよ読み・CPU の使用など)と KasugAI だ�
 - `\` は特別な文字なので、パスは `/` で書く(例: `--weights "C:/my engine/w.json"`)
 
 テトリスのエンジンが `--config` を知らないなら、重みは「いいえ」にしてください。
+
+### 重みの一覧ファイル
+
+重みのファイルが多いエンジンは、`weights.json` を重みと同じフォルダに置くと、「重み…」の画面に名前と説明で並びます。
+実行ファイルのフォルダ、今の重みのフォルダの順に探します。無ければ、重みをファイルから選びます。
+
+```json
+{
+  "format": 1,
+  "weights": [
+    {"file": "alice.toml", "name": "Alice", "version": "v1.3.1", "date": "2026-12-31", "group": "main", "recommended": true,
+     "description": "短い説明", "description_en": "Short description"},
+    {"file": "defense.toml", "name": "守り重視", "name_en": "Defensive", "group": "main", "description": "…"},
+    {"file": "fenrir.toml", "name": "Fenrir", "version": "v1.3.0", "group": "past", "description": "…"}
+  ]
+}
+```
+
+| 項目 | 必須 | 中身 |
+|---|---|---|
+| `format` | 必須 | `1` |
+| `file` | 必須 | 同じフォルダの重みのファイル名。フォルダは書けない。ファイルが無い項目は出さない |
+| `name` | | 表示名。無ければファイル名 |
+| `version`・`date` | | 版と公開日 |
+| `group` | | `main` はいつも見える所、`past` は折りたたむ「過去の版」。無ければ `past` |
+| `recommended` | | `true` なら「おすすめ」と出す(選択は変えない) |
+| `description` | | 選んだ時に出す説明。HTML は使えない |
+| `name_en`・`description_en` | | 日本語以外の表示の時に使う。無ければ `name`・`description` |
+
+書いた順に並びます。
 
 ### Python などで書いたエンジンを登録する
 
@@ -114,7 +145,7 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
   "engines": [
     {"game": "puyo", "name": "YamaNEKO", "exe": "engines/yamaneko/engine/bin/yamaneko-bridge.exe", "args": [], "weights": "", "mixed": false},
     {"game": "puyo", "name": "My Puyo AI", "exe": "C:/bots/mypuyo.exe", "args": [], "weights": "", "mixed": false},
-    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/run16.toml", "mixed": false},
+    {"game": "tetris", "name": "KasugAI", "exe": "engines/kasugai/tetrisai-bot.exe", "args": [], "weights": "engines/kasugai/alice.toml", "mixed": false},
     {"game": "tetris", "name": "My Bot", "exe": "C:/bots/mybot.exe", "args": ["--threads", "4"], "weights": "", "mixed": false}
   ],
   "bundled": ["puyo/YamaNEKO", "tetris/KasugAI"]

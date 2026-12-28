@@ -149,6 +149,23 @@ class Registry:
                     self.engines.insert(first, EngineEntry.from_spec(mode.id, spec))
         return changed
 
+    def fix_missing_weights(self, modes: "Iterable[GameMode]") -> bool:
+        """同梱のエンジンの重みが無くなっていれば、同梱の最初の重みに替える。変えたら True(呼んだ側が保存する)。
+
+        前の版の config/ を写した時に、今の版に入っていない重みを指したままだと、エンジンを起動できないため。
+        実行ファイルを差し替えた登録は、利用者が選んだものなので変えない。
+        """
+        changed = False
+        for mode in modes:
+            for spec in mode.builtin_engines:
+                entry = self.find(mode.id, spec.name)
+                if entry is None or not entry.weights or spec.weights is None or resolve_path(entry.exe) != spec.exe:
+                    continue
+                if not resolve_path(entry.weights).exists() and spec.weights.exists():
+                    entry.weights = portable_path(spec.weights)
+                    changed = True
+        return changed
+
 
 def available_engines(mode: GameMode, registry: Registry | None = None,
                       plugins: "PluginManager | None" = None) -> dict[str, EngineSpec]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -420,6 +421,17 @@ class EngineDialogTest(unittest.TestCase):
         dialog.restore_bundled("puyo")
         self.assertEqual([e.name for e in dialog.engines if e.game == "puyo"], ["YamaNEKO", "ama"])
         self.assertEqual(dialog.restored, {"puyo/YamaNEKO"})
+
+    def test_weights_button_only_for_games_that_use_weights(self) -> None:
+        modes = fake_modes([])
+        modes["puyo"] = replace(modes["puyo"], uses_weights=False)
+        dialog = EngineRegistryDialog(Registry(), modes)
+        self.assertFalse(dialog.weights_button.isEnabled())
+        for game, usable in (("puyo", False), ("tetris", True)):
+            dialog.game_combo.setCurrentIndex(dialog.game_combo.findData(game))
+            self.assertIsNone(dialog.add_engine(game, "x", str(EXE)))
+            dialog.list.setCurrentRow(0)
+            self.assertEqual(dialog.weights_button.isEnabled(), usable, game)
 
     def test_mixed_check_follows_the_selected_engine(self) -> None:
         dialog = EngineRegistryDialog(Registry(), fake_modes([]))

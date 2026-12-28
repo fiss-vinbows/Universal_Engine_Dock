@@ -36,7 +36,10 @@ from uedock.games.tetris.engine.board_state import BoardState
 # ソースから起動した時に engines/ に無ければ、並べて置いた TetrisAI のビルド結果と重みを使う
 _KASUGAI_DEV = app_root().parent / "TetrisAI"
 KASUGAI_EXE = bundled_engine("kasugai/tetrisai-bot.exe", _KASUGAI_DEV / "target" / "release" / "tetrisai-bot.exe")
-KASUGAI_WEIGHTS = bundled_engine("kasugai/run16.toml", _KASUGAI_DEV / "config" / "weights" / "run16.toml")
+# 最初の設定で使う重み。実行ファイルと同じ版のものを使う(違う版の重みは読めないことがある)
+_KASUGAI_DEFAULT_WEIGHTS = "alice.toml"
+KASUGAI_WEIGHTS = (_KASUGAI_DEV / "config" / "weights" if KASUGAI_EXE.is_relative_to(_KASUGAI_DEV) else KASUGAI_EXE.parent) \
+    / _KASUGAI_DEFAULT_WEIGHTS
 
 # Cold Clear 2 は Universal Engine Dock には同梱しない。ここは
 # cold_clear_engine() と書いた時(シミュレーターの比較とテスト)に探す場所: engines/cold-clear-2/ に置いたもの、
@@ -172,7 +175,7 @@ def cold_clear_engine() -> tuple[Path, Path | None]:
 def engine_weights() -> Path | None:
     """エンジンを指定しない時に --config で渡す評価の重み(登録にある KasugAI の重み。無ければ渡さない)。"""
     spec = _registered_kasugai()
-    weights = KASUGAI_WEIGHTS if spec is None or spec.exe == KASUGAI_EXE else spec.weights
+    weights = KASUGAI_WEIGHTS if spec is None else spec.weights
     return weights if weights is not None and weights.exists() else None
 
 

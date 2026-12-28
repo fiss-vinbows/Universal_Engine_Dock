@@ -141,6 +141,8 @@ class GameMode:
     engine_protocol: str = ""
     # 同梱する思考エンジン(先頭が既定)。実行ファイルが無いものは一覧に「(見つかりません)」と出す
     builtin_engines: tuple[EngineSpec, ...] = ()
+    # 登録にある評価の重み(EngineSpec.weights)をエンジンへ渡すか。渡さないなら「重み…」を押せなくする
+    uses_weights: bool = True
     # 支援モードを始める。None はまだ用意が無い(メイン画面は始められない理由を出す)
     start_assist: Callable[[AssistRequest], AssistSession] | None = None
     # サイドごとの設定項目(定跡・開幕テンプレなど)の画面を作る。引数はサイドと親。

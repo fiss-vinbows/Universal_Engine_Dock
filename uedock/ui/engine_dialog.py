@@ -3,6 +3,8 @@
 ゲーム種別を選び、実行ファイルに名前(と、省略できる起動引数・重みのファイル)を付けて登録する。
 同梱の YamaNEKO・KasugAI も、初めて起動した時からここに並ぶ(uedock/engine_registry.py の Registry.add_bundled)。
 エンジンの新しい版が出た時は「変更…」で実行ファイルを差し替える。名前が変わらないので、サイドごとの選択はそのまま残る。
+「重み…」で、評価の重みだけを差し替える。エンジンに重みの一覧ファイル(uedock/weights_catalog.py)があれば、
+名前と説明の並ぶ画面(uedock/ui/weights_dialog.py)で選ぶ。無ければファイルを選ぶ。
 「同梱に戻す」で、配布物に入っている同梱のエンジンに戻せる(消した時も戻る)。
 「異種戦に対応している」で、選んだエンジンが異種戦(ぷよ対テトリスなど、相手が別のゲーム種別の対戦)に対応しているかを決める
 (EngineSpec.mixed。既定は対応していない)。
@@ -17,9 +19,11 @@ from pathlib import Path
 
 from PyQt6 import QtWidgets
 
-from ..engine_registry import EngineEntry, Registry, bundled_key, resolve_path
+from ..engine_registry import EngineEntry, Registry, bundled_key, portable_path, resolve_path
 from ..game_mode import GameMode
 from ..paths import resource_root
+from ..weights_catalog import find_catalog
+from .weights_dialog import WeightsDialog
 
 # 重みの質問で、エンジンごとに添える案内(実行ファイルの名前に含まれる文字 → 案内)
 WEIGHTS_HINTS = {
@@ -85,6 +89,10 @@ class EngineRegistryDialog(QtWidgets.QDialog):
                           "名前は変わらないので、メイン画面の選択はそのまま残ります")
         change.clicked.connect(self._change)
         row.addWidget(change)
+        self.weights_button = QtWidgets.QPushButton("重み…")
+        self.weights_button.setToolTip("選んだエンジンの評価の重み(打ち方の好みを決める設定ファイル)だけを差し替えます")
+        self.weights_button.clicked.connect(self._change_weights)
+        row.addWidget(self.weights_button)
         remove = QtWidgets.QPushButton("削除")
         remove.clicked.connect(self._remove)
         row.addWidget(remove)
@@ -137,12 +145,13 @@ class EngineRegistryDialog(QtWidgets.QDialog):
         self._show_selected()
 
     def _show_selected(self) -> None:
-        """「異種戦に対応している」を、選んだエンジンの設定に合わせる(選んでいなければ押せなくする)。"""
+        """「異種戦に対応している」と「重み…」を、選んだエンジンに合わせる(選んでいなければ押せなくする)。"""
         entry = self._selected()
         self.mixed_check.blockSignals(True)
         self.mixed_check.setChecked(entry is not None and entry.mixed)
         self.mixed_check.blockSignals(False)
         self.mixed_check.setEnabled(entry is not None)
+        self.weights_button.setEnabled(entry is not None and self.modes[entry.game].uses_weights)
 
     def set_mixed(self, entry: EngineEntry, mixed: bool) -> None:
         """そのエンジンが異種戦に対応しているかを変える。"""
@@ -218,8 +227,31 @@ class EngineRegistryDialog(QtWidgets.QDialog):
         if QtWidgets.QMessageBox.question(self, "重み", weights_question(self.current_game(), exe)) \
                 != QtWidgets.QMessageBox.StandardButton.Yes:
             return ""
-        weights, _ = QtWidgets.QFileDialog.getOpenFileName(self, "評価の重み", str(resource_root() / "assets"), "すべて (*)")
+        return self._pick_weights(Path(exe).stem, resolve_path(exe), None)
+
+    def _pick_weights(self, name: str, exe: Path, current: Path | None) -> str:
+        """重みを選ぶ画面を出す。エンジンに重みの一覧ファイルがあればその一覧、無ければファイルの選択。やめた時は空。"""
+        items = find_catalog(exe, current)
+        if items:
+            dialog = WeightsDialog(name, items, current, self)
+            if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted or dialog.chosen is None:
+                return ""
+            return portable_path(dialog.chosen)
+        folder = current.parent if current is not None else resource_root() / "assets"
+        weights, _ = QtWidgets.QFileDialog.getOpenFileName(self, "評価の重み", str(folder), "すべて (*)")
         return weights
+
+    def _change_weights(self) -> None:
+        entry = self._selected()
+        if entry is None:
+            return
+        current = entry.spec()
+        weights = self._pick_weights(entry.name, current.exe, current.weights)
+        if not weights:
+            return
+        error = self.change_engine(entry, entry.exe, entry.args, weights)
+        if error:
+            QtWidgets.QMessageBox.warning(self, "変更できません", error)
 
     def _add(self) -> None:
         exe, _ = QtWidgets.QFileDialog.getOpenFileName(self, "思考エンジンの実行ファイル", "", "実行ファイル (*.exe);;すべて (*)")
@@ -260,8 +292,7 @@ class EngineRegistryDialog(QtWidgets.QDialog):
             if QtWidgets.QMessageBox.question(
                 self, "重み", f"評価の重みを選び直しますか?\n今の重み: {weights}\n「いいえ」なら今の重みのままにします。"
             ) == QtWidgets.QMessageBox.StandardButton.Yes:
-                chosen, _ = QtWidgets.QFileDialog.getOpenFileName(self, "評価の重み", str(current.weights.parent), "すべて (*)")
-                weights = chosen or weights
+                weights = self._pick_weights(entry.name, resolve_path(exe), current.weights) or weights
         else:
             weights = self._ask_weights(exe)
         error = self.change_engine(entry, exe, args, weights)

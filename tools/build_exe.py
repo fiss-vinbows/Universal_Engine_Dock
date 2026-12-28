@@ -2,7 +2,7 @@
 
 使い方: venv\\Scripts\\python tools\\build_exe.py [版(例 0.1.0)]
 前提: venv に pyinstaller が入っていること。同梱する思考エンジンなどが、並べて置いたリポジトリでビルド済みであること
-    - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の run16.toml・styles.toml・b2b.toml・rydia.toml・kain.toml・rocbouquet.toml
+    - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の重み・styles.toml・weights.json
     - YamaNEKO: ../Puyo-YamaNEKO/engine/bin/yamaneko-bridge.exe と ../Puyo-YamaNEKO/weights/ の重み
     - 継続パフェの計算(pc-odds): ../Tetris/native/pc-odds/target/release/pc-odds.exe
 ama と Cold Clear 2 は同梱しない。
@@ -36,11 +36,11 @@ SITE_PACKAGES = ROOT / "venv" / "Lib" / "site-packages"
 # 同梱する思考エンジンなど: (並べて置いたリポジトリのファイル, 配布物の engines/ からの場所)
 ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "target" / "release" / "tetrisai-bot.exe", "kasugai/tetrisai-bot.exe"),
-    (WORK / "TetrisAI" / "config" / "weights" / "run16.toml", "kasugai/run16.toml"),
     # 打ち方の表(--opening の「style=名前」で、重みと同じフォルダから読む)と、表が指す重み。
     # 表が無いと、style= を渡された KasugAI は起動してすぐ終わる
     (WORK / "TetrisAI" / "config" / "weights" / "styles.toml", "kasugai/styles.toml"),
-    (WORK / "TetrisAI" / "config" / "weights" / "b2b.toml", "kasugai/b2b.toml"),
+    # 「エンジンの登録」の「重み…」に並べる一覧(表示名・版・説明)。同梱する重みと合っているかは check_weights_list が確かめる
+    (WORK / "TetrisAI" / "config" / "weights" / "weights.json", "kasugai/weights.json"),
     # 打ち方 rydia の重み(表にあるのに無いと、style=rydia の KasugAI は起動してすぐ終わる。2026-12-07)
     (WORK / "TetrisAI" / "config" / "weights" / "rydia.toml", "kasugai/rydia.toml"),
     # 打ち方 kain の重み(KasugAI v1.1.0 Kain = Rydia + C-Spin の屋根の読み。2026-12-08)
@@ -57,6 +57,8 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "garruk.toml", "kasugai/garruk.toml"),
     # 打ち方 fenrir の重み(KasugAI v1.3.0 Fenrir = Garruk から学習し直し、まだ見えていない NEXT の予測を足した重み。2026-12-24)
     (WORK / "TetrisAI" / "config" / "weights" / "fenrir.toml", "kasugai/fenrir.toml"),
+    # 打ち方 alice の重み(KasugAI v1.3.1 Alice。最初の設定で使う)
+    (WORK / "TetrisAI" / "config" / "weights" / "alice.toml", "kasugai/alice.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
     # tetris_c3.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
@@ -100,6 +102,15 @@ def check_engines() -> None:
     missing = [str(src) for src, _ in ENGINE_FILES + ENGINE_LICENSES if not src.exists()]
     if missing:
         sys.exit("同梱する思考エンジンなどが見つかりません(並べて置いたリポジトリでビルドしてください):\n  " + "\n  ".join(missing))
+
+
+def check_weights_list(files: list[tuple[Path, str]]) -> None:
+    """KasugAI の重みの一覧(weights.json)と、同梱する重みが同じか確かめる(試しの重みの混ざり・入れ忘れを防ぐ)。"""
+    source = next(src for src, rel in files if rel == "kasugai/weights.json")
+    listed = {item["file"] for item in json.loads(source.read_text(encoding="utf-8-sig"))["weights"]}
+    bundled = {Path(rel).name for _, rel in files if rel.startswith("kasugai/") and rel.endswith(".toml")} - {"styles.toml"}
+    if listed != bundled:
+        sys.exit(f"KasugAI の重みの一覧と同梱する重みが違います: 一覧だけ {sorted(listed - bundled)} / 同梱だけ {sorted(bundled - listed)}")
 
 
 def check_version(version: str) -> None:
@@ -274,6 +285,7 @@ def main() -> None:
     version = sys.argv[1] if len(sys.argv) > 1 else "dev"
     check_version(version)
     check_engines()
+    check_weights_list(ENGINE_FILES)
     check_bootloader()
     # venv の pyinstaller.exe(起動用の exe)は作った時の python.exe の場所を持つので、フォルダを動かすと動かない。
     # この Python から python -m PyInstaller で呼ぶ

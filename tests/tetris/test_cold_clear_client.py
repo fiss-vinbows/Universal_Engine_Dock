@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 
@@ -47,8 +48,15 @@ class TestEngineChoice(unittest.TestCase):
         self.assertEqual(engine_exe().name, "tetrisai-bot.exe")
         if cold_clear_client.KASUGAI_WEIGHTS.exists():
             self.assertEqual(engine_weights(), cold_clear_client.KASUGAI_WEIGHTS)
-        with patch.object(cold_clear_client, "KASUGAI_WEIGHTS", _ENGINE_DIR / "none.toml"):
+        with patch.object(cold_clear_client, "_registered_kasugai", return_value=None), \
+                patch.object(cold_clear_client, "KASUGAI_WEIGHTS", _ENGINE_DIR / "none.toml"):
             self.assertIsNone(engine_weights(), "重みが無ければ渡さない")
+
+    def test_registered_weights_are_used_with_the_bundled_exe(self) -> None:
+        chosen = Path(__file__)  # 実在するファイルなら何でもよい
+        spec = SimpleNamespace(exe=cold_clear_client.KASUGAI_EXE, weights=chosen)
+        with patch.object(cold_clear_client, "_registered_kasugai", return_value=spec):
+            self.assertEqual(engine_weights(), chosen, "「重み…」で選んだ重みを使っていない")
 
     def test_cold_clear_2_keeps_the_beginner_weights(self) -> None:
         exe, weights = cold_clear_client.cold_clear_engine()

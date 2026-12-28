@@ -746,7 +746,9 @@ class MainWindow(QtWidgets.QWidget):
 
     def _add_bundled_engines(self) -> None:
         """同梱のエンジンを登録へ入れる(初めて起動した時と、同梱のエンジンを持つプラグインを有効にした時)。"""
-        if self.registry.add_bundled(self.modes.values()):
+        added = self.registry.add_bundled(self.modes.values())
+        fixed = self.registry.fix_missing_weights(self.modes.values())
+        if added or fixed:
             try:
                 self.registry.save()
             except OSError:
