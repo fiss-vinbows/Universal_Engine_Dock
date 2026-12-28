@@ -61,6 +61,57 @@ class TestReadBoardGridPositions(unittest.TestCase):
                 self.assertEqual(samples[row][col], RGB(*color), f"行{row} 列{col}")
 
 
+class TestGarbageUnderScreenShake(unittest.TestCase):
+    """ゲーム画面が横に揺れて、読む位置が盤面からずれた時のおじゃまの行の読み取り。"""
+
+    CELL = 40
+    PAD = 40  # 盤面の左右に描く外枠の幅
+    FRAME, BACKGROUND, GRAY = (234, 123, 131), (43, 35, 20), (200, 200, 200)
+
+    def _screen(self, garbage_rows: dict[int, list[int]]) -> np.ndarray:
+        """外枠の付いた盤面の画面を作る。garbage_rowsは {行: おじゃまを置く列}。"""
+        cell, pad = self.CELL, self.PAD
+        screen = np.zeros((cell * 20, cell * 10 + pad * 2, 3), dtype=np.uint8)
+        screen[:, :] = self.FRAME
+        screen[:, pad : pad + cell * 10] = self.BACKGROUND
+        for row, cols in garbage_rows.items():
+            for col in cols:
+                screen[row * cell : (row + 1) * cell, pad + col * cell : pad + (col + 1) * cell] = self.GRAY
+        return screen
+
+    def _read(self, screen: np.ndarray, shake: int) -> list[list[str | None]]:
+        """盤面が右へshake(px)揺れた時の読み取り結果(読む位置は動かない)。"""
+        left = self.PAD - shake
+        grid, _samples = read_board_grid_with_samples(screen[:, left : left + self.CELL * 10], 10, 20)
+        return grid
+
+    def test_garbage_rows_read_the_same_however_far_the_screen_shakes(self) -> None:
+        # 穴が中ほど・左端・右端の3行
+        rows = {row: [c for c in range(10) if c != hole] for row, hole in ((17, 3), (18, 0), (19, 9))}
+        screen = self._screen(rows)
+        expected: list[list[str | None]] = [[None] * 10 for _ in range(20)]
+        for row, cols in rows.items():
+            for col in cols:
+                expected[row][col] = "GARBAGE"
+        for shake in (-16, -12, -10, -8, 0, 8, 10, 12, 16):
+            with self.subTest(shake=shake):
+                # 端の列が外枠に削られず、隣のおじゃまがはみ出した穴も埋まらない
+                self.assertEqual(self._read(screen, shake), expected)
+
+    def test_hole_in_an_edge_column_under_a_light_effect_stays_empty(self) -> None:
+        screen = self._screen({19: list(range(1, 10))})  # 左端が穴
+        cell, pad = self.CELL, self.PAD
+        glow = screen[19 * cell : 20 * cell, pad : pad + cell]
+        glow[:, :] = (170, 180, 185)  # 穴に白っぽい光が重なる
+        glow[:, 24:30] = (80, 200, 255)  # 光の色の付いた筋
+        self.assertEqual(self._read(screen, 0)[19], [None] + ["GARBAGE"] * 9)
+
+    def test_edge_cell_is_not_recovered_unless_most_of_the_row_is_garbage(self) -> None:
+        # おじゃまが6マスの行では、外枠の入った左端は拾い直さない
+        screen = self._screen({19: list(range(6))})
+        self.assertEqual(self._read(screen, 12)[19][0], None)
+
+
 class TestGarbageRowThreshold(unittest.TestCase):
     def test_almost_full_garbage_row_is_kept(self):
         # 10列中9列GARBAGE、1列だけ穴(典型的なガベージ行)

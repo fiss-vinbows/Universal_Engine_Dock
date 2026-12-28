@@ -16,9 +16,17 @@ _CELL_MARGIN_RATIO = 0.15
 # (テンプレートマッチングでGARBAGEを扱わない理由はtemplate_matcher.pyのdocstring参照)。
 _MIN_PIECE_CHROMA = 60.0
 
-# chromaが低くても、明度がこの値以上なら「ガベージブロック(白灰色)」とみなす。
+# chromaが低くても、明度がこの値以上の画素が多ければ「ガベージブロック(白灰色)」とみなす。
 # 空セル背景の明度は～55程度、ガベージブロックは～200以上あるため十分なマージンがある。
 _MIN_GARBAGE_BRIGHTNESS = 150.0
+
+# おじゃまとみなすのに必要な、セル内の明るい画素の割合。実機の画像を横へ16pxまでずらして測ると、
+# おじゃまのマスは43%以上、隣がはみ出した穴のマスは31%以下だったので、その間に置く。
+_MIN_GARBAGE_BRIGHT_RATIO = 0.4
+
+# 端の列で空と読まれたマスをおじゃまとして拾い直すのに必要な、その行のおじゃまのマスの割合
+# (_recover_edge_garbage参照)。
+_EDGE_RECOVERY_ROW_RATIO = 0.7
 
 # セル全体の代表色(中央値)がこの明度以上かつ彩度が十分なら、テンプレートに
 # 一致しなくても「ブロックが存在する(種類は不明)」とみなす
@@ -75,6 +83,7 @@ def read_board_grid_with_samples(
     templates = get_templates()
     grid: list[list[str | None]] = [[None] * cols for _ in range(rows)]
     samples: list[list[RGB]] = [[RGB(0, 0, 0)] * cols for _ in range(rows)]
+    empty_edge_patches: dict[tuple[int, int], np.ndarray] = {}  # 空と読んだ、左右の端の列のマス
     for cells, patches in _extract_cell_patches(board_image, cols, rows):
         labels = match_cell_templates(patches, templates)
         unmatched = [i for i, label in enumerate(labels) if label is None]
@@ -85,10 +94,13 @@ def read_board_grid_with_samples(
             ]
             for i, label in zip(unmatched, _classify_unmatched_cells(patches[unmatched], previous_labels)):
                 labels[i] = label
-        for (row, col), label, color in zip(cells, labels, _representative_colors(patches)):
+        for (row, col), label, color, patch in zip(cells, labels, _representative_colors(patches), patches):
             grid[row][col] = label
             samples[row][col] = color
+            if label is None and col in (0, cols - 1):
+                empty_edge_patches[(row, col)] = patch
 
+    _recover_edge_garbage(grid, cols, empty_edge_patches)
     _discard_sparse_garbage_rows(grid, cols)
     return grid, samples
 
@@ -133,6 +145,7 @@ def _classify_unmatched_cells(patches: np.ndarray, previous_labels: list[str | N
     ため、7色のミノのようにテンプレートとの厳密な色一致では判定しない
     (詳細はtemplate_matcher.pyのモジュールdocstring参照)。彩度が低く、かつ
     明度が一定以上あれば、多少の明るさのブレを許容してGARBAGEとみなす。
+    明るい画素が少しあるだけではおじゃまとしない(_bright_enough_for_garbage参照)。
 
     previous_labels: 直前tickでそれぞれのセルに確定していたミノ種類(read_board_grid_
     with_samples参照)。patchesと同じ順に並べる。
@@ -150,7 +163,7 @@ def _classify_unmatched_cells(patches: np.ndarray, previous_labels: list[str | N
     """
     max_c, min_c = channel_max_min(patches)
     vivid = (max_c - min_c).max(axis=(1, 2)) >= _MIN_PIECE_CHROMA
-    bright = max_c.max(axis=(1, 2)) >= _MIN_GARBAGE_BRIGHTNESS
+    bright = _bright_enough_for_garbage(max_c)
     # 彩度の高いピクセルが無いセルは、明るければGARBAGE、暗ければ空マス
     labels: list[str | None] = ["GARBAGE" if b and not v else None for v, b in zip(vivid, bright)]
 
@@ -202,6 +215,46 @@ def _classify_unmatched_cells(patches: np.ndarray, previous_labels: list[str | N
 def _classify_as_garbage_or_empty(patch: np.ndarray, previous_label: str | None = None) -> str | None:
     """セル1つ分(h, w, 3)の _classify_unmatched_cells。"""
     return _classify_unmatched_cells(patch[None], [previous_label])[0]
+
+
+def _bright_enough_for_garbage(max_c: np.ndarray) -> np.ndarray:
+    """各セル(N, h, w)で、おじゃまの明るさ以上の画素がおじゃまとみなせる割合あるか。max_cは画素ごとのRGBの最大値。
+
+    「明るい画素が1つでもあれば」にすると、画面が横に揺れて隣のおじゃまが穴のマスへ
+    少しはみ出しただけで、穴が埋まっていると読んでしまう。
+    """
+    bright = np.count_nonzero(max_c >= _MIN_GARBAGE_BRIGHTNESS, axis=(1, 2))
+    return bright >= max_c.shape[1] * max_c.shape[2] * _MIN_GARBAGE_BRIGHT_RATIO
+
+
+def _recover_edge_garbage(
+    grid: list[list[str | None]], cols: int, empty_edge_patches: dict[tuple[int, int], np.ndarray]
+) -> None:
+    """画面の横揺れで空と読まれた、左右の端の列のおじゃまを拾い直す。
+
+    盤面を読む位置は固定なので、ゲーム画面が横に揺れると、端の列に外枠の色の付いた画素が
+    入る。すると灰色ではないと判定されて、おじゃまの端の列が丸ごと空になる。
+
+    行のほとんどがおじゃまで、色の付いた画素があるために空と読まれたマスのうち、外枠と反対側の
+    半分が、色の付いた画素の無い明るい灰色なら、おじゃまとする。本当の穴に光の演出が重なった時は
+    内側にも色が付くので、拾い直さない(セル全体の代表色だけで判定すると、実機の画像で、光の重なった
+    穴を埋めてしまった)。
+
+    empty_edge_patches: 空と読んだ端の列のマス {(row, col): (h, w, 3)の画像}。
+    """
+    # 拾い直す前の数で行を判断する(片方の端を拾ったことで、もう片方の条件が変わらないようにする)
+    garbage_counts = [row.count("GARBAGE") for row in grid]
+    for (row, col), patch in empty_edge_patches.items():
+        if garbage_counts[row] < cols * _EDGE_RECOVERY_ROW_RATIO:
+            continue
+        max_c, min_c = channel_max_min(patch[None])
+        chroma = max_c - min_c
+        if chroma.max() < _MIN_PIECE_CHROMA:  # 色の付いた画素が無いのに空なのは暗いから。拾い直さない
+            continue
+        width = patch.shape[1]
+        inner_half = slice(width // 2, None) if col == 0 else slice(0, width - width // 2)
+        if chroma[:, :, inner_half].max() < _MIN_PIECE_CHROMA and _bright_enough_for_garbage(max_c[:, :, inner_half])[0]:
+            grid[row][col] = "GARBAGE"
 
 
 def _representative_colors(patches: np.ndarray) -> list[RGB]:
