@@ -28,7 +28,9 @@ a = Analysis(
                    "vgamepad"],
     hookspath=[],
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "scipy", "pandas"],
+    # PySide6.QtNetwork は使っていない。PySide6 の __init__.py に名前があるので、除かないと付いてきて、作った PC の PATH にある
+    # ほかのソフト(Git・PHP など)の OpenSSL(libssl-3-x64.dll・libcrypto-3-x64.dll)まで配布物に入る
+    excludes=["tkinter", "matplotlib", "scipy", "pandas", "PySide6.QtNetwork"],
     cipher=block_cipher,
     noarchive=False,
 )
