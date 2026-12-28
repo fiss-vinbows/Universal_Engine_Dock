@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from uedock.games.tetris.vision.piece_colors import RGB
-from uedock.games.tetris.vision.template_matcher import get_templates, match_cell_template
+from uedock.games.tetris.vision.template_matcher import channel_max_min, get_templates, match_cell_templates
 
 # セル境界の枠線を避けるため、セル画像から内側だけを切り出す際のマージン比率。
 _CELL_MARGIN_RATIO = 0.15
@@ -73,61 +73,69 @@ def read_board_grid_with_samples(
     実際にミノが確定していた場合、空扱いにせず直前の判定を維持するために使う。
     """
     templates = get_templates()
-    img_h, img_w = board_image.shape[0], board_image.shape[1]
-    cell_w = img_w / cols
-    cell_h = img_h / rows
-
-    grid: list[list[str | None]] = []
-    samples: list[list[RGB]] = []
-    for row in range(rows):
-        row_cells: list[str | None] = []
-        row_samples: list[RGB] = []
-        for col in range(cols):
-            patch = _extract_cell_patch(board_image, row, col, cell_w, cell_h)
-            label = match_cell_template(patch, templates)
-            if label is None:
-                previous_label = previous_grid_hint[row][col] if previous_grid_hint is not None else None
-                label = _classify_as_garbage_or_empty(patch, previous_label=previous_label)
-            row_cells.append(label)
-            row_samples.append(_representative_color(patch))
-        grid.append(row_cells)
-        samples.append(row_samples)
+    grid: list[list[str | None]] = [[None] * cols for _ in range(rows)]
+    samples: list[list[RGB]] = [[RGB(0, 0, 0)] * cols for _ in range(rows)]
+    for cells, patches in _extract_cell_patches(board_image, cols, rows):
+        labels = match_cell_templates(patches, templates)
+        unmatched = [i for i, label in enumerate(labels) if label is None]
+        if unmatched:
+            previous_labels = [
+                previous_grid_hint[cells[i][0]][cells[i][1]] if previous_grid_hint is not None else None
+                for i in unmatched
+            ]
+            for i, label in zip(unmatched, _classify_unmatched_cells(patches[unmatched], previous_labels)):
+                labels[i] = label
+        for (row, col), label, color in zip(cells, labels, _representative_colors(patches)):
+            grid[row][col] = label
+            samples[row][col] = color
 
     _discard_sparse_garbage_rows(grid, cols)
     return grid, samples
 
 
-def _extract_cell_patch(
-    image: np.ndarray,
-    row: int,
-    col: int,
-    cell_w: float,
-    cell_h: float,
-) -> np.ndarray:
-    """指定セルの画像を、境界の枠線を避けて内側だけ切り出す。"""
-    x0 = int(col * cell_w)
-    x1 = int((col + 1) * cell_w)
-    y0 = int(row * cell_h)
-    y1 = int((row + 1) * cell_h)
+def _extract_cell_patches(
+    image: np.ndarray, cols: int, rows: int
+) -> list[tuple[list[tuple[int, int]], np.ndarray]]:
+    """全セルの画像を、境界の枠線を避けて内側だけ切り出し、同じ大きさのセルごとにまとめる。
 
+    戻り値: [(セルの(row, col)の一覧, それぞれの画像を重ねた(N, h, w, 3)の配列)]。
+    盤面の幅や高さがマス数で割り切れない時は、セルの大きさが1px違うことがあるので、まとまりは複数になる。
+    """
+    cell_w = image.shape[1] / cols
+    cell_h = image.shape[0] / rows
     margin_x = max(1, int(cell_w * _CELL_MARGIN_RATIO))
     margin_y = max(1, int(cell_h * _CELL_MARGIN_RATIO))
-    patch = image[y0 + margin_y : y1 - margin_y, x0 + margin_x : x1 - margin_x]
-    if patch.size == 0:
-        patch = image[y0:y1, x0:x1]
-    return patch
+
+    # (高さ, 幅) → [(row, col, 上端, 左端)]
+    groups: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
+    for row in range(rows):
+        y0, y1 = int(row * cell_h), int((row + 1) * cell_h)
+        for col in range(cols):
+            x0, x1 = int(col * cell_w), int((col + 1) * cell_w)
+            top, bottom, left, right = y0 + margin_y, y1 - margin_y, x0 + margin_x, x1 - margin_x
+            if bottom <= top or right <= left:  # 内側が残らないほど小さいセルは全体を使う
+                top, bottom, left, right = y0, y1, x0, x1
+            groups.setdefault((bottom - top, right - left), []).append((row, col, top, left))
+
+    result = []
+    for (height, width), members in groups.items():
+        row_index = np.array([top for _row, _col, top, _left in members])[:, None] + np.arange(height)
+        col_index = np.array([left for _row, _col, _top, left in members])[:, None] + np.arange(width)
+        patches = image[row_index[:, :, None], col_index[:, None, :]]
+        result.append(([(row, col) for row, col, _top, _left in members], patches))
+    return result
 
 
-def _classify_as_garbage_or_empty(patch: np.ndarray, previous_label: str | None = None) -> str | None:
-    """テンプレートに一致しなかったセルを、彩度・明度の閾値でGARBAGEか空マスか判定する。
+def _classify_unmatched_cells(patches: np.ndarray, previous_labels: list[str | None]) -> list[str | None]:
+    """テンプレートに一致しなかったセル(N, h, w, 3)を、彩度・明度の閾値でGARBAGEか空マスか判定する。
 
     GARBAGE(お邪魔ブロック)は彩度がほぼゼロの灰色で「特定の色相」を持たない
     ため、7色のミノのようにテンプレートとの厳密な色一致では判定しない
     (詳細はtemplate_matcher.pyのモジュールdocstring参照)。彩度が低く、かつ
     明度が一定以上あれば、多少の明るさのブレを許容してGARBAGEとみなす。
 
-    previous_label: 直前tickでこのセルに確定していたミノ種類(read_board_grid_
-    with_samples参照)。
+    previous_labels: 直前tickでそれぞれのセルに確定していたミノ種類(read_board_grid_
+    with_samples参照)。patchesと同じ順に並べる。
 
     ライン消去("TETRIS")等の
     光エフェクトが盤面を覆う瞬間、実際には設置済みのミノがあるセルでも、その
@@ -140,17 +148,23 @@ def _classify_as_garbage_or_empty(patch: np.ndarray, previous_label: str | None 
     正しいが、直前tickで実際にミノが確定していたセルに限っては、エフェクトによる
     一時的な色のブレである可能性の方が高いため、空扱いにせず直前の判定を維持する。
     """
-    patch_f = patch.astype(np.float32)
-    max_c = patch_f.max(axis=2)
-    min_c = patch_f.min(axis=2)
-    chroma = max_c - min_c
+    max_c, min_c = channel_max_min(patches)
+    vivid = (max_c - min_c).max(axis=(1, 2)) >= _MIN_PIECE_CHROMA
+    bright = max_c.max(axis=(1, 2)) >= _MIN_GARBAGE_BRIGHTNESS
+    # 彩度の高いピクセルが無いセルは、明るければGARBAGE、暗ければ空マス
+    labels: list[str | None] = ["GARBAGE" if b and not v else None for v, b in zip(vivid, bright)]
 
     # 彩度の高いピクセルがあれば、7色のどれにも一致しなかっただけで
     # GARBAGEでもない(未知の色・ノイズ)ので、空マス扱いにする。ただし
     # 直前に実際にミノが確定していたセルは、光エフェクトによる一時的な
     # 誤読の可能性が高いため、空扱いにせず直前の判定を維持する。
-    if float(chroma.max()) >= _MIN_PIECE_CHROMA:
-        median = np.median(patch_f.reshape(-1, 3), axis=0)
+    vivid_cells = np.flatnonzero(vivid)
+    medians = []
+    if vivid_cells.size:
+        pixels = patches[vivid_cells].reshape(vivid_cells.size, -1, 3).astype(np.float32)  # (N, 画素数, 3)
+        medians = np.median(pixels, axis=1)
+    for i, median in zip(vivid_cells, medians):
+        previous_label = previous_labels[i]
         if (
             previous_label is not None
             and previous_label != "GARBAGE"
@@ -164,7 +178,7 @@ def _classify_as_garbage_or_empty(patch: np.ndarray, previous_label: str | None 
             # ラベルが、消去後に同じ位置へ来たゴーストの下で10フレーム以上
             # 「置いたブロック」として生き残り、AIと開幕テンプレの両方に
             # 幻の4マス入りの盤面が渡っていた(TSD直後の中断の直接原因)。
-            return previous_label
+            labels[i] = previous_label
         # 【種類は分からないが「何かある」ことは分かる場合】
         # セル全体を代表する色(中央値)が鮮やかで明るいなら、そこには
         # ブロックが存在する。テンプレートに一致しないのは、光エフェクトで
@@ -178,33 +192,30 @@ def _classify_as_garbage_or_empty(patch: np.ndarray, previous_label: str | None 
         # 種類が分からないままAIへ渡せるのは、着地済み盤面については
         # 占有情報だけあれば足りるため(GARBAGEはTBPでも「何かある」を
         # 表す)。分からないものを「空」と決めつけない、という方針に沿う。
-        if float(median.max() - median.min()) >= _MIN_PIECE_CHROMA and float(
+        elif float(median.max() - median.min()) >= _MIN_PIECE_CHROMA and float(
             median.max()
         ) >= _MIN_UNKNOWN_BLOCK_BRIGHTNESS:
-            return UNKNOWN_BLOCK
-        return None
-
-    idx_bright = np.unravel_index(np.argmax(max_c), max_c.shape)
-    if max_c[idx_bright] >= _MIN_GARBAGE_BRIGHTNESS:
-        return "GARBAGE"
-    return None
+            labels[i] = UNKNOWN_BLOCK
+    return labels
 
 
-def _representative_color(patch: np.ndarray) -> RGB:
-    """セル内で最も彩度が高いピクセルの色を、I/J再判定用の生サンプルとして返す。
+def _classify_as_garbage_or_empty(patch: np.ndarray, previous_label: str | None = None) -> str | None:
+    """セル1つ分(h, w, 3)の _classify_unmatched_cells。"""
+    return _classify_unmatched_cells(patch[None], [previous_label])[0]
+
+
+def _representative_colors(patches: np.ndarray) -> list[RGB]:
+    """各セル(N, h, w, 3)内で最も彩度が高いピクセルの色を、I/J再判定用の生サンプルとして返す。
 
     ぷよぷよテトリスのミノ描画はグロス（光沢）効果でセル中心が暗く落ち込むため、
     中心付近の平均色を使うと暗い色に引っ張られて誤判定しやすい。
     ミノの縁は彩度が高く、盤面の暗い背景（低彩度）とは明確に区別できるため、
     彩度最大点を採用することでグロス効果の影響を避ける。
     """
-    patch_f = patch.astype(np.float32)
-    max_c = patch_f.max(axis=2)
-    min_c = patch_f.min(axis=2)
-    chroma = max_c - min_c
-    idx = np.unravel_index(np.argmax(chroma), chroma.shape)
-    r, g, b = patch[idx]
-    return RGB(int(r), int(g), int(b))
+    max_c, min_c = channel_max_min(patches)
+    best = (max_c - min_c).reshape(len(patches), -1).argmax(axis=1)  # 同じ彩度なら先の画素
+    picked = patches.reshape(len(patches), -1, 3)[np.arange(len(patches)), best]
+    return [RGB(int(r), int(g), int(b)) for r, g, b in picked]
 
 
 def _discard_sparse_garbage_rows(grid: list[list[str | None]], cols: int) -> None:

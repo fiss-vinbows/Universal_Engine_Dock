@@ -176,8 +176,8 @@ _resized_template_cache: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray
 def _resized_template_f32(template: np.ndarray, height: int, width: int) -> np.ndarray:
     """指定サイズへ合わせたテンプレートをfloat32で返す(結果を再利用する)。
 
-    盤面200セルそれぞれで7種類のテンプレートと比較するため、キャッシュが
-    ないと1フレームあたり1400回も同じリサイズと型変換を繰り返すことになる。
+    盤面の読み取りのたびに7種類のテンプレートと比較するため、キャッシュが
+    ないと同じリサイズと型変換を毎フレーム繰り返すことになる。
     セルの大きさはキャリブレーションで決まりフレーム間で変わらないので、
     一度作った結果をそのまま使い回せる。
     """
@@ -218,34 +218,50 @@ _REMATCH_MIN_CHROMA = 60.0
 _PIXEL_MATCH_TOLERANCE_SQ = _PIXEL_MATCH_TOLERANCE**2
 
 
-def _match_score(patch: np.ndarray, template: np.ndarray) -> float:
-    """patchとtemplateのピクセル単位の一致率(0.0〜1.0)を返す。"""
-    resized_template = _resized_template_f32(template, patch.shape[0], patch.shape[1])
-    diff = patch.astype(np.float32) - resized_template
-    squared_distance = (diff * diff).sum(axis=2)
-    return float((squared_distance < _PIXEL_MATCH_TOLERANCE_SQ).mean())
+def channel_max_min(pixels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """画素(..., 3)ごとの、RGBの最大値と最小値を返す(戻り値は(...)の形で、型は引数と同じ)。
+
+    pixels.max(axis=-1) は長さ3の軸では数倍遅く、盤面の全マスでは読み取り時間に響くので、2つずつ比べる。
+    """
+    r, g, b = pixels[..., 0], pixels[..., 1], pixels[..., 2]
+    return np.maximum(np.maximum(r, g), b), np.minimum(np.minimum(r, g), b)
 
 
-def _match_score_ignoring_brightness(patch: np.ndarray, template: np.ndarray) -> float:
-    """明るさの差を打ち消してから一致率を求める(match_cell_template参照)。
+def _match_ratio(diff: np.ndarray) -> np.ndarray:
+    """テンプレートとの差 (..., h, w, 3) から、画像ごとの一致した画素の割合を求める。"""
+    squared_distance = np.einsum("...c,...c->...", diff, diff)
+    matched = np.count_nonzero(squared_distance < _PIXEL_MATCH_TOLERANCE_SQ, axis=(-2, -1))
+    return matched / (diff.shape[-3] * diff.shape[-2])
+
+
+def _match_score(patches: np.ndarray, template: np.ndarray) -> np.ndarray:
+    """patchesとtemplateのピクセル単位の一致率(0.0〜1.0)を返す。
+
+    patches: 画像1枚(h, w, 3)か、同じ大きさの画像を重ねた(N, h, w, 3)。
+    戻り値は、1枚なら数値、複数なら長さNの配列。
+    """
+    resized_template = _resized_template_f32(template, patches.shape[-3], patches.shape[-2])
+    return _match_ratio(np.asarray(patches, dtype=np.float32) - resized_template)
+
+
+def _match_score_ignoring_brightness(patches: np.ndarray, template: np.ndarray) -> np.ndarray:
+    """明るさの差を打ち消してから一致率を求める(match_cell_templates参照)。引数と戻り値は_match_scoreと同じ。
 
     各画素から「その画素の最小チャンネル」を引く。光エフェクトによる
     加算的な明るさの変化はこれで打ち消される。白灰色(全チャンネルが
     同程度)はすべて0になるため、ガベージや背景がミノに化けることはない。
     """
-    resized_template = _resized_template_f32(template, patch.shape[0], patch.shape[1])
-    patch_f = patch.astype(np.float32)
-    normalized_patch = patch_f - patch_f.min(axis=2, keepdims=True)
-    normalized_template = resized_template - resized_template.min(axis=2, keepdims=True)
-    diff = normalized_patch - normalized_template
-    squared_distance = (diff * diff).sum(axis=2)
-    return float((squared_distance < _PIXEL_MATCH_TOLERANCE_SQ).mean())
+    resized_template = _resized_template_f32(template, patches.shape[-3], patches.shape[-2])
+    patches_f = np.asarray(patches, dtype=np.float32)
+    normalized_patches = patches_f - channel_max_min(patches_f)[1][..., None]
+    normalized_template = resized_template - channel_max_min(resized_template)[1][..., None]
+    return _match_ratio(normalized_patches - normalized_template)
 
 
-def match_cell_template(
-    patch: np.ndarray, templates: dict[str, np.ndarray], threshold: float = MATCH_THRESHOLD
-) -> str | None:
-    """セルの画像パッチを7色のテンプレートと比較し、最も近いミノ種類名を返す。
+def match_cell_templates(
+    patches: np.ndarray, templates: dict[str, np.ndarray], threshold: float = MATCH_THRESHOLD
+) -> list[str | None]:
+    """同じ大きさのセル画像(N, h, w, 3)を7色のテンプレートとまとめて比較し、マスごとに最も近いミノ種類名を返す。
 
     最も一致率の高いテンプレートであっても、その一致率がthreshold未満
     (=どのテンプレートにも十分近くない)場合はNoneを返す(GARBAGEか空マスかは
@@ -255,17 +271,19 @@ def match_cell_template(
     自体は盤面セルから採取したものなので、HOLD/NEXT欄(ミニチュア表示で
     見た目がやや異なる)から呼ぶ場合は、呼び出し側(next_hold_reader.py)が
     別の閾値を渡すことを想定している。
-    """
-    best_name: str | None = None
-    best_score = -1.0
-    for name, template in templates.items():
-        score = _match_score(patch, template)
-        if score > best_score:
-            best_score = score
-            best_name = name
 
-    if best_score >= threshold:
-        return best_name
+    1マスずつ比べないのは、盤面200マス×7色の小さな計算を繰り返すと、numpyの呼び出しの回数が
+    そのまま読み取りの遅さになるため(実測で盤面の判定が約58ms→約25ms)。
+    """
+    names = list(templates)
+    patches_f = patches.astype(np.float32)
+
+    def best_labels(score_function, targets: np.ndarray) -> list[str | None]:
+        scores = np.array([score_function(targets, template) for template in templates.values()])
+        best = scores.argmax(axis=0)  # 同点なら先のテンプレート
+        return [names[i] if scores[i, cell] >= threshold else None for cell, i in enumerate(best)]
+
+    labels = best_labels(_match_score, patches_f)
 
     # 【明るさの影響を除いてもう一度だけ試す】
     # 光エフェクトで明るくなったブロックは、基準色から全画素が同じ方向へ
@@ -287,17 +305,21 @@ def match_cell_template(
     # (以前直したI/J取り違えの再発)。既に判定できているセルには触れず、
     # 落ちていたセルを拾うためだけに使う。
     # 彩度の低いセル(空マス・背景・ガベージ)は再照合しても一致し得ないので、
-    # 計算せずに終了する(_REMATCH_MIN_CHROMA参照)。
-    patch_f = patch.astype(np.float32)
-    if float((patch_f.max(axis=2) - patch_f.min(axis=2)).max()) < _REMATCH_MIN_CHROMA:
-        return None
-    best_name = None
-    best_score = -1.0
-    for name, template in templates.items():
-        score = _match_score_ignoring_brightness(patch, template)
-        if score > best_score:
-            best_score = score
-            best_name = name
-    if best_score < threshold:
-        return None
-    return best_name
+    # 計算しない(_REMATCH_MIN_CHROMA参照)。
+    unmatched = [i for i, label in enumerate(labels) if label is None]
+    if not unmatched:
+        return labels
+    max_c, min_c = channel_max_min(patches[unmatched])
+    vivid = (max_c - min_c).max(axis=(1, 2)) >= _REMATCH_MIN_CHROMA
+    retry = [i for i, is_vivid in zip(unmatched, vivid) if is_vivid]
+    if retry:
+        for i, label in zip(retry, best_labels(_match_score_ignoring_brightness, patches_f[retry])):
+            labels[i] = label
+    return labels
+
+
+def match_cell_template(
+    patch: np.ndarray, templates: dict[str, np.ndarray], threshold: float = MATCH_THRESHOLD
+) -> str | None:
+    """セル1つ分(h, w, 3)の match_cell_templates。"""
+    return match_cell_templates(patch[None], templates, threshold)[0]

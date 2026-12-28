@@ -14,11 +14,51 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from uedock.games.tetris.vision.board_reader import _classify_as_garbage_or_empty, _discard_sparse_garbage_rows, UNKNOWN_BLOCK
+from uedock.games.tetris.vision.board_reader import (
+    RGB,
+    UNKNOWN_BLOCK,
+    _classify_as_garbage_or_empty,
+    _discard_sparse_garbage_rows,
+    read_board_grid_with_samples,
+)
 
 
 def make_row(cols: int, garbage_cols: list[int]) -> list[str | None]:
     return ["GARBAGE" if c in garbage_cols else None for c in range(cols)]
+
+
+class TestReadBoardGridPositions(unittest.TestCase):
+    """全マスをまとめて判定しても、各マスの結果がそのマスの位置に入ることの確認。"""
+
+    def test_each_result_lands_on_its_own_cell_even_when_cell_sizes_differ(self) -> None:
+        # 幅203・高さ405は10列×20行で割り切れず、マスの大きさが1px違うもの同士が混ざる
+        width, height = 203, 405
+        cell_w, cell_h = width / 10, height / 20
+        background, gray, bright = (30, 45, 37), (200, 200, 200), (0, 200, 255)
+        image = np.zeros((height, width, 3), dtype=np.uint8)
+        image[:, :] = background
+
+        def paint(row: int, col: int, color: tuple[int, int, int]) -> None:
+            image[int(row * cell_h):int((row + 1) * cell_h), int(col * cell_w):int((col + 1) * cell_w)] = color
+
+        for col in range(9):
+            paint(19, col, gray)  # おじゃまの行(右端が穴)
+        paint(3, 7, bright)  # 種類は分からないが明るいブロック
+        paint(10, 2, bright)  # 直前にLと確定していたマス
+        hint: list[list[str | None]] = [[None] * 10 for _ in range(20)]
+        hint[10][2] = "L"
+
+        grid, samples = read_board_grid_with_samples(image, 10, 20, hint)
+
+        expected: list[list[str | None]] = [[None] * 10 for _ in range(20)]
+        expected[19][:9] = ["GARBAGE"] * 9
+        expected[3][7] = UNKNOWN_BLOCK
+        expected[10][2] = "L"
+        self.assertEqual(grid, expected)
+        for row in range(20):
+            for col in range(10):
+                color = {"GARBAGE": gray, UNKNOWN_BLOCK: bright, "L": bright, None: background}[expected[row][col]]
+                self.assertEqual(samples[row][col], RGB(*color), f"行{row} 列{col}")
 
 
 class TestGarbageRowThreshold(unittest.TestCase):
