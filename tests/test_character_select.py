@@ -269,7 +269,7 @@ class TestEngines(unittest.TestCase):
 
     def test_side_box(self) -> None:
         """2P の思考エンジンの右で選べて、思考エンジンごとに残る。"""
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.game_mode import all_modes
         from uedock.engine_registry import EngineEntry, Registry, SideSelection
@@ -302,7 +302,7 @@ class TestBar(unittest.TestCase):
         import sys
 
         isolation.reset()
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.plugin_loader import PluginManager
 

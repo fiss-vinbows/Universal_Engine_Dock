@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from ..recording import FPS_CHOICES, HEIGHT_CHOICES, QUALITY_FACTORS, RecordingSettings
 

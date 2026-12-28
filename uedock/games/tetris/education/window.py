@@ -1,4 +1,4 @@
-"""教育モードの練習ウィンドウ(PyQt6)。
+"""教育モードの練習ウィンドウ(PySide6)。
 
 画面構成は仕様書14-1の案に沿う(確定ではない):
 - 中央に盤面、左にHOLD、右にNEXT5
@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from uedock import i18n
 from uedock.games.tetris.education import gamepad, keybindings
@@ -708,7 +708,7 @@ class PracticeWindow(QtWidgets.QWidget):
             keybindings.save_view(self.view, self.view_path)
         elif action == "screenshot":
             # 押した処理が終わり、描画が更新された後に撮る
-            QtCore.QTimer.singleShot(0, self.save_screenshot)
+            QtCore.QTimer.singleShot(0, self, self.save_screenshot)
         self.refresh()
         return moved
 
@@ -1045,7 +1045,7 @@ class PracticeWindow(QtWidgets.QWidget):
         if not self._placed:
             self._placed = True
             # 枠(タイトルバー)の大きさは表示した後に決まるので、次のイベント処理で位置を直す
-            QtCore.QTimer.singleShot(0, self._keep_on_screen)
+            QtCore.QTimer.singleShot(0, self, self._keep_on_screen)
         if not self.pad_timer.isActive():
             self.advisor._turn_key = None  # 止めていた計算を今の局面でやり直す
             self.pad_timer.start(PAD_POLL_MS)

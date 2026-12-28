@@ -6,7 +6,7 @@ QCheckBox を継承して見た目だけ変える(isChecked・toggled・setCheck
 
 from __future__ import annotations
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 TRACK_W = 34
 TRACK_H = 18

@@ -6,7 +6,7 @@ import os
 import sys
 import unittest
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from uedock.process_cpu import CpuBreakdownStats, ProcessCpuMeter, ProcessGroup, process_cpu_time, with_descendants
 

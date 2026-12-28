@@ -314,7 +314,7 @@ def install() -> None:
     """Qt の文言を設定する関数を包む(何度呼んでも1回だけ)。日本語の時は、覚えるだけで文言は変えない。"""
     if _installed:
         return
-    from PyQt6 import QtGui, QtWidgets
+    from PySide6 import QtGui, QtWidgets
 
     W = QtWidgets  # noqa: N806
     for cls, name, attr in (
@@ -485,7 +485,7 @@ def uninstall() -> None:
 
 def retranslate_all() -> None:
     """開いている画面の文言を、覚えておいた日本語から今の言語で書き直す。自分で文字を描く部品は描き直す。"""
-    from PyQt6 import QtWidgets
+    from PySide6 import QtWidgets
 
     app = QtWidgets.QApplication.instance()
     if app is None or not _installed:
@@ -527,7 +527,7 @@ def retranslate_all() -> None:
             for name, attr in (("setText", "text"), ("setToolTip", "toolTip")):
                 src = _source(action, attr)
                 if src is not None:
-                    from PyQt6 import QtGui
+                    from PySide6 import QtGui
 
                     call(QtGui.QAction, name, action, tr(src))
         widget.updateGeometry()

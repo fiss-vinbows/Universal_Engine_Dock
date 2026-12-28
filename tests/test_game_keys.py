@@ -117,7 +117,7 @@ class DuplicateTest(unittest.TestCase):
 class DialogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 

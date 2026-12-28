@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests.tetris.config_isolation  # noqa: E402,F401
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock.games.tetris import assist_view  # noqa: E402
 from uedock.games.tetris.worker import AssistWorker  # noqa: E402

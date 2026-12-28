@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PyQt6 import QtCore
+from PySide6 import QtCore
 
 from uedock.games.puyo.simulator import controls
 
@@ -58,7 +58,7 @@ class NextCountTest(unittest.TestCase):
         import os
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.games.puyo.simulator import window as sim
 
@@ -91,7 +91,7 @@ class CandidateActionTest(unittest.TestCase):
         from unittest import mock
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.games.puyo.simulator import controls, window as sim
 

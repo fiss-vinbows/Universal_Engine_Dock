@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定ファイル・プラグインを使わない
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock import plugin_loader  # noqa: E402
 from uedock.games.tetris.education import keybindings  # noqa: E402

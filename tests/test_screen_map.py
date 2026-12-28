@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from PyQt6 import QtCore
+from PySide6 import QtCore
 
 from uedock.ui.screen_map import native_rect, screen_at, screen_of_rect, to_logical, to_logical_rect
 

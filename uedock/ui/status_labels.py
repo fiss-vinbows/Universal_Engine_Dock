@@ -9,7 +9,7 @@ import sys
 import time
 from collections import deque
 
-from PyQt6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 
 def format_uptime(seconds: float) -> str:

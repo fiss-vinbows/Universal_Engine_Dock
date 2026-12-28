@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from PyQt6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui
 
 from ..capture.geometry import BoardGeometry
 from ..engine.ama_client import LABEL_TEXT_JA, FieldAnalysis

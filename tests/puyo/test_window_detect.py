@@ -118,7 +118,7 @@ class DetectTests(unittest.TestCase):
 class BadgeTests(unittest.TestCase):
     def test_badge_centered_on_title_bar(self) -> None:
         # ゲームのウィンドウのタイトルバーが分かれば、その中央にタイトルバーの高さで置く
-        from PyQt6 import QtCore, QtWidgets
+        from PySide6 import QtCore, QtWidgets
 
         from uedock.games.puyo.worker import ControlBadge
 

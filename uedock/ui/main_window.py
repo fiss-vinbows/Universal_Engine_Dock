@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import character_select, i18n, virtual_controller
 from ..assist import build_requests, mixed_note
@@ -72,7 +72,7 @@ SESSION_POLL_MS = 500
 class SideBox(QtWidgets.QGroupBox):
     """1つのサイドの枠: ゲーム種別・思考エンジンと、ゲームモードの設定項目。"""
 
-    changed = QtCore.pyqtSignal()
+    changed = QtCore.Signal()
 
     def __init__(self, side: str, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(SIDE_LABELS[side], parent)
@@ -521,9 +521,9 @@ class MainWindow(QtWidgets.QWidget):
 
     def _open_simulators(self) -> list[QtWidgets.QWidget]:
         """開いているシミュレーター。閉じると消えるもの(WA_DeleteOnClose)は、Qt 側が消えた後に触ると落ちるので除く。"""
-        from PyQt6 import sip
+        import shiboken6
 
-        return [w for w in self._simulators if not sip.isdeleted(w) and w.isVisible()]
+        return [w for w in self._simulators if shiboken6.isValid(w) and w.isVisible()]
 
     # ---- サイドの選択 ----
 
@@ -789,7 +789,7 @@ class MainWindow(QtWidgets.QWidget):
             self._refresh_sides()
             if dialog.restart_requested:
                 # 「プラグイン」画面を閉じ終えてから、いつもの画面の処理の中で起動し直す
-                QtCore.QTimer.singleShot(0, self.restart)
+                QtCore.QTimer.singleShot(0, self, self.restart)
 
     def restart(self) -> bool:
         """Universal Engine Dock を起動し直す(足した・書き換えたプラグインを読み込むため)。起動できなければ理由を出して False。

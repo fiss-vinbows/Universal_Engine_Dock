@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PyQt6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from uedock.games.tetris.engine.openers import DPC_TEMPLATE_NAME, OPENER_TEMPLATES, TD_EXTRA_TEMPLATES, TD_TEMPLATE_NAMES
 from uedock.paths import config_dir

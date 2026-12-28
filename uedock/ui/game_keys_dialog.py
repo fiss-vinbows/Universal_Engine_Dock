@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from .. import game_keys as gk
 

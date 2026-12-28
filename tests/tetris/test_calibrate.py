@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PyQt6 import QtCore
+from PySide6 import QtCore
 
 from uedock.games.tetris.capture.calibrate import adjust_calibration_rect
 

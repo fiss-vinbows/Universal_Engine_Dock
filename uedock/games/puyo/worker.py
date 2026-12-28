@@ -25,7 +25,7 @@ from pathlib import Path
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
-from PyQt6 import QtCore, QtGui, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 from ...capture.screen_capture import PrefetchCapture  # noqa: E402
 from .capture.calibrate import CalibrationResult  # noqa: E402
@@ -348,10 +348,10 @@ class AssistWorker(QtCore.QThread):
     (ネクスト・盤面が変わらない限り表示を切り替えない、という方針)。
     """
 
-    draw_data_ready = QtCore.pyqtSignal(object)
-    status_changed = QtCore.pyqtSignal(str)
-    fatal_error = QtCore.pyqtSignal(str)
-    fps_ready = QtCore.pyqtSignal(float)  # 観測の FPS(1秒ごと)。上のバーに出す
+    draw_data_ready = QtCore.Signal(object)
+    status_changed = QtCore.Signal(str)
+    fatal_error = QtCore.Signal(str)
+    fps_ready = QtCore.Signal(float)  # 観測の FPS(1秒ごと)。上のバーに出す
 
     def __init__(
         self,

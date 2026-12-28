@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import random
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from uedock.games.tetris.education import gamepad, keybindings
 from uedock.games.tetris.education.ren_search import RenPlan, find_ren_plan

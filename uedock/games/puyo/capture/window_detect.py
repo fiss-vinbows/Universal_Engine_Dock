@@ -7,7 +7,7 @@ tests/puyo/fixtures/calibration_1080p.json と同じ値)を縮めて求める。
 ウィンドウの画像から盤面の暗い矩形を見つけられた時は(盤面が空に近い時)、その位置に合わせ直す。
 手動のキャリブレーション(Switch 用)は要らない。
 
-座標は物理ピクセル(PyQt6 のプロセスは DPI を認識するので、Win32 の座標も物理ピクセルで返る)。
+座標は物理ピクセル(PySide6 のプロセスは DPI を認識するので、Win32 の座標も物理ピクセルで返る)。
 """
 
 from __future__ import annotations

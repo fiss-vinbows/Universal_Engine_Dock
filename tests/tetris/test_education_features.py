@@ -13,7 +13,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtCore, QtGui, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定ファイルを使わない
 from uedock.games.tetris.education.advisor import AI_ID, Advisor, candidate_templates, rejoin_form  # noqa: E402

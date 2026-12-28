@@ -14,7 +14,7 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock.games.puyo.vision.score_reader import (  # noqa: E402
     CELL_H,

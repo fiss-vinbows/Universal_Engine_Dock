@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock.games.puyo.worker import AssistWorker  # noqa: E402
 from uedock.games.puyo.engine.ama_client import BattleMove  # noqa: E402

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from .engine.registry import BookEntry, Registry
 from .simulator.opening_book import OpeningBook

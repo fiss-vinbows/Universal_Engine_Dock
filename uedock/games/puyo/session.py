@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
-from PyQt6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from ...capture.screen_capture import ScreenCapture
 from ...game_mode import LAYOUT_SOLO, NO_GAME, AssistRequest, SideSetup

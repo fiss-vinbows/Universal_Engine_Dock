@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from uedock.games.tetris.worker import (
     MAX_CONSECUTIVE_RECOGNITION_FAILURES,
@@ -29,7 +29,7 @@ from uedock.games.tetris.capture.calibrate import CalibrationResult
 from uedock.games.tetris.engine.board_state import BoardState
 from uedock.games.tetris.engine.cold_clear_client import ColdClearMove
 
-# PyQt6のシグナル/スロット機構にはQCoreApplicationのインスタンスが必要。
+# PySide6のシグナル/スロット機構にはQCoreApplicationのインスタンスが必要。
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
 

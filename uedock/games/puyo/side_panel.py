@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import weakref
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from ...ui.toggle_switch import ToggleSwitch
 from . import side_options

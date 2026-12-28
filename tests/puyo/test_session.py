@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 
 import tests.config_isolation as isolation  # noqa: E402
-from PyQt6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from uedock.capture.game_window import GameWindow  # noqa: E402
 from uedock.game_mode import LAYOUT_SOLO, LAYOUT_VERSUS, AssistRequest, EngineSpec, SideSetup  # noqa: E402
@@ -51,10 +51,10 @@ class FakeClient:
 class FakeWorker(QtCore.QObject):
     """AssistWorker の代わり。観測のスレッドは動かさず、渡された設定を覚える。"""
 
-    draw_data_ready = QtCore.pyqtSignal(object)
-    status_changed = QtCore.pyqtSignal(str)
-    fatal_error = QtCore.pyqtSignal(str)
-    fps_ready = QtCore.pyqtSignal(float)
+    draw_data_ready = QtCore.Signal(object)
+    status_changed = QtCore.Signal(str)
+    fatal_error = QtCore.Signal(str)
+    fps_ready = QtCore.Signal(float)
     made: list["FakeWorker"] = []
 
     def __init__(self, calibration, client, debug_log_path, **kw) -> None:  # noqa: ANN001, ANN003

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .obs_output import compose_frame, content_area, hidden_windows
 from .paths import app_root, config_dir
@@ -218,9 +218,7 @@ class OverlayLayer:
         """透明な画像(compose_frame の結果)から。何も描かれていなければ None。"""
         rgba = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)  # 乗算済みでない色
         w, h = rgba.width(), rgba.height()
-        ptr = rgba.constBits()
-        ptr.setsize(rgba.sizeInBytes())
-        pixels = np.frombuffer(ptr, np.uint8).reshape(h, rgba.bytesPerLine() // 4, 4)[:, :w]
+        pixels = np.frombuffer(rgba.constBits(), np.uint8).reshape(h, rgba.bytesPerLine() // 4, 4)[:, :w]
         alpha = pixels[:, :, 3]
         rows = np.flatnonzero(alpha.any(axis=1))
         if len(rows) == 0:

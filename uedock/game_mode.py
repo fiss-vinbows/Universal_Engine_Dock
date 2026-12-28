@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from PyQt6 import QtWidgets
+    from PySide6 import QtWidgets
 
     from .capture.game_window import GameWindow
     from .plugin_loader import PluginManager

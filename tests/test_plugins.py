@@ -233,7 +233,7 @@ class TestExtraPluginFolders(unittest.TestCase):
         import os
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.ui.plugin_dialog import PluginDialog
 

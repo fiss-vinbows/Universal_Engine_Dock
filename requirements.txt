@@ -1,6 +1,6 @@
 mss>=9.0.1
 numpy>=1.26.0
 opencv-python>=4.9.0
-PyQt6>=6.6.0
+PySide6-Essentials>=6.12.1
 Pillow>=10.2.0
 vgamepad>=0.1.0

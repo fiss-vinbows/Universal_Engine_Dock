@@ -21,7 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定・プラグインを使わない
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock.games.tetris.capture import window_detect  # noqa: E402,F401
 from uedock.games.tetris.capture.window_detect import GameWindow, layout_calibration  # noqa: E402

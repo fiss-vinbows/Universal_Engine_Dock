@@ -37,7 +37,7 @@ def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001
 
 def _open_simulator(parent):  # noqa: ANN001, ANN202, ARG001
     """ぷよのシミュレーター。メイン画面は支援モードの間隠れるので、親を持たない独立したウィンドウにする。"""
-    from PyQt6 import QtCore
+    from PySide6 import QtCore
 
     from .simulator.window import SimulatorWindow
 

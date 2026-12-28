@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..paths import APP_NAME
 from ..version import GITHUB_URL, RELEASES_URL, VERSION

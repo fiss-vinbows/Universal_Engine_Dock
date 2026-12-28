@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 import cv2
-from PyQt6 import QtCore
+from PySide6 import QtCore
 
 from uedock.games.puyo.capture.calibrate import CalibrationResult, adjust_rect, load_calibration, rect_to_quad, save_calibration
 from uedock.games.puyo.capture.geometry import BoardGeometry, detect_board_quads

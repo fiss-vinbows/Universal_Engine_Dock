@@ -11,7 +11,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定ファイルを使わない
 from uedock.games.tetris.education.advisor import SIX_THREE_ID, Advisor  # noqa: E402

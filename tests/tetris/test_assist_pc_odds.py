@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock.games.tetris.worker import _PC_ODDS_TEMPLATE, AssistWorker, _bag_pool  # noqa: E402
 from uedock.games.tetris.education.pc_odds import OddsMove  # noqa: E402

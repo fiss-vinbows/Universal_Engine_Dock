@@ -17,7 +17,7 @@ import shlex
 from dataclasses import replace
 from pathlib import Path
 
-from PyQt6 import QtWidgets
+from PySide6 import QtWidgets
 
 from ..engine_registry import EngineEntry, Registry, bundled_key, portable_path, resolve_path
 from ..game_mode import GameMode

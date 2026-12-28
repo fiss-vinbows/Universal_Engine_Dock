@@ -12,7 +12,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests.config_isolation as isolation  # noqa: E402
-from PyQt6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from uedock.engine_registry import EngineEntry, Registry, SideSelection, portable_path  # noqa: E402
 from uedock.game_mode import LAYOUT_SOLO, NO_GAME, EngineSpec, GameMode, SimulatorEntry  # noqa: E402

@@ -10,7 +10,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests.config_isolation  # noqa: E402, F401
-from PyQt6 import QtCore, QtWidgets, sip  # noqa: E402
+import shiboken6  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from uedock.games import puyo, tetris  # noqa: E402
 from uedock.games.puyo.engine.registry import BUILTIN_BOOK, Registry  # noqa: E402
@@ -36,7 +37,7 @@ class OpenCloseTest(unittest.TestCase):
         window.show()
         window.close()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)
-        self.assertTrue(sip.isdeleted(window), "閉じたウィンドウが残っている")
+        self.assertFalse(shiboken6.isValid(window), "閉じたウィンドウが残っている")
         return window
 
     def test_puyo(self) -> None:

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from uedock.game_mode import LAYOUT_VERSUS, AssistRequest, SideSetup
 from uedock.games.tetris import assist_view

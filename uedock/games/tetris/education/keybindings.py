@@ -2,7 +2,7 @@
 
 config/education_keys.json に保存する。無ければ初期値で作る。
 この段階ではキーボードのみ。コントローラーは後の段階で同じ「操作名→入力」の
-形に載せる(PyQt6にゲームパッドの入力機能が無く、別ライブラリの導入が要るため)。
+形に載せる(PySide6にゲームパッドの入力機能が無く、別ライブラリの導入が要るため)。
 
 キー名はQtの表記(Qt.Key の名前から "Key_" を除いたもの。例: "Left", "Z", "Space")。
 修飾キーは "Shift+R" のように "+" で前置する(Shift/Ctrl/Alt)。
@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PyQt6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui
 
 from uedock.paths import config_dir
 

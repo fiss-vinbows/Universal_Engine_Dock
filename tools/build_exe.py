@@ -92,8 +92,10 @@ KASUGAI_CRATES = ["serde", "serde_core", "serde_json", "serde_spanned", "itoa", 
 CARGO_SOURCES = Path.home() / ".cargo" / "registry" / "src"
 
 # exe に入れるパッケージと、そのライセンス文の入った dist-info の名前(先頭一致)
-BUNDLED_PACKAGES = ["pyqt6-", "pyqt6_qt6-", "pyqt6_sip-", "numpy-", "opencv_python-", "mss-", "pillow-", "vgamepad-"]
-# パッケージの dist-info に入っていないライセンス文(vgamepad に入っている ViGEmClient.dll。MIT)
+# PySide6 と shiboken6 は、入っているのが商用ライセンスの文だけなので、ここには入れない。使う条件の LGPL v3 と、その元になる
+# GPL v3 の全文は tools/third_party_licenses/ に置いてある
+BUNDLED_PACKAGES = ["numpy-", "opencv_python-", "mss-", "pillow-", "vgamepad-"]
+# パッケージの dist-info に入っていないライセンス文(Qt と PySide6 の LGPL v3・GPL v3、vgamepad に入っている ViGEmClient.dll の MIT)
 EXTRA_LICENSES = sorted((ROOT / "tools" / "third_party_licenses").glob("*.txt"))
 
 

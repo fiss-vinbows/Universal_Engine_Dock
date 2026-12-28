@@ -10,7 +10,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtWidgets  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 
 from uedock.games.puyo.engine.ama_client import BattleMove, PlayerState  # noqa: E402
 from uedock.games.puyo.engine.book_client import BookClient, book_text, is_book_move  # noqa: E402

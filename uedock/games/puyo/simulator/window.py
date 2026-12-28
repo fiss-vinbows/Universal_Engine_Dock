@@ -1,4 +1,4 @@
-"""シミュレーションモードの練習ウィンドウ(PyQt6)。
+"""シミュレーションモードの練習ウィンドウ(PySide6)。
 
 支援モード(画像認識+オーバーレイ)とは別に、自前の盤面でぷよを置きながら ama の提案を見て練習する。
 見た目は テトリスの練習画面(education/window.py)に合わせている:
@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..engine.ama_client import HAIPUYO_BRIDGE_ARGS, FORM_TEXT_JA, AmaClient, BattleMove, Candidate, CandidateList, NoValidPlacementError, PlayerState
 from ..engine.puyo_field import COLS, EMPTY, GARBAGE, ROWS, PuyoField
@@ -104,8 +104,8 @@ def _load_book_by_name(name: str) -> OpeningBook | None:
 class AdvisorThread(QtCore.QThread):
     """思考エンジン1つを別スレッドで呼ぶ。依頼は最新の1件だけ処理する。"""
 
-    advice_ready = QtCore.pyqtSignal(str, int, object, str)  # (エンジン, 依頼番号, BattleMove または None, エラー文)
-    candidates_ready = QtCore.pyqtSignal(int, object, str)  # (依頼番号, CandidateList または None, エラー文)
+    advice_ready = QtCore.Signal(str, int, object, str)  # (エンジン, 依頼番号, BattleMove または None, エラー文)
+    candidates_ready = QtCore.Signal(int, object, str)  # (依頼番号, CandidateList または None, エラー文)
 
     def __init__(self, engine: str) -> None:
         super().__init__()

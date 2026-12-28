@@ -336,7 +336,7 @@ class TestControllerDialog(unittest.TestCase):
         import sys
         from pathlib import Path
 
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.plugin_loader import PluginManager
 
@@ -386,7 +386,7 @@ class TestControllerDialog(unittest.TestCase):
     def test_escape_asks_when_changed(self) -> None:
         from unittest import mock
 
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         self.change()
         no = QtWidgets.QMessageBox.StandardButton.No
@@ -404,7 +404,7 @@ class TestControllerDialog(unittest.TestCase):
     def test_escape_without_changes_does_not_ask(self) -> None:
         from unittest import mock
 
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         with mock.patch.object(QtWidgets.QMessageBox, "question") as ask:
             self.dialog.reject()
@@ -425,7 +425,7 @@ class TestClickPad(unittest.TestCase):
     def setUpClass(cls) -> None:
         from pathlib import Path
 
-        from PyQt6 import QtWidgets
+        from PySide6 import QtWidgets
 
         from uedock.plugin_loader import PluginManager
 
@@ -453,7 +453,7 @@ class TestClickPad(unittest.TestCase):
 
     def test_bar_controls_fit_in_shown_bar(self) -> None:
         """表示中の上のバーに足しても、ボタンが潰れて重ならない(バーの幅に足した部品の分も入る)。"""
-        from PyQt6 import QtCore, QtWidgets
+        from PySide6 import QtCore, QtWidgets
 
         from uedock.games.puyo.worker import ControlBadge
 

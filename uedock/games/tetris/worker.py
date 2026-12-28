@@ -40,7 +40,7 @@ from typing import NamedTuple
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from uedock.games.tetris.capture.calibrate import CONFIG_PATH, CalibrationResult, load_calibration, run_calibration
 from uedock.capture.screen_capture import CaptureRegion, ScreenCapture
@@ -1676,7 +1676,7 @@ class OverlayWindow(QtWidgets.QWidget):
         # 画面表示のズレを避ける。
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground)
 
-        # 画面キャプチャ(mss)は物理ピクセル座標を使うが、PyQt6のウィンドウ配置は
+        # 画面キャプチャ(mss)は物理ピクセル座標を使うが、PySide6のウィンドウ配置は
         # 論理ピクセル座標(DPIスケール適用後)を使う。DPIスケールが100%でない環境
         # （マルチモニタでモニタごとに異なるスケールが設定されている場合など）では
         # 変換しないと表示位置が大きくずれるため、devicePixelRatioで補正する。
@@ -2608,23 +2608,23 @@ class AssistWorker(QtCore.QThread):
     対する反応を「1回分の処理時間」程度まで縮める。
     """
 
-    draw_data_ready = QtCore.pyqtSignal(object)  # OverlayDrawData | None
+    draw_data_ready = QtCore.Signal(object)  # OverlayDrawData | None
     # 情報パネルに出す狙い・今の手(plan_panel_text)。
-    plan_text_ready = QtCore.pyqtSignal(object)  # dict[str, str]。情報パネルの種類(PANEL_SLOTS) → 文言
+    plan_text_ready = QtCore.Signal(object)  # dict[str, str]。情報パネルの種類(PANEL_SLOTS) → 文言
     # NEXT欄のテンプレートマッチングが
     # 実際に正しく認識できているかを実機で目視確認できるよう、毎tickの
     # 生の認識結果(recognition.next_slots_raw、5枠・認識失敗はNone)を
     # そのまま流す。本採用の機能ではないため、確認が終わったら削除する。
-    next_debug_ready = QtCore.pyqtSignal(object)  # tuple[str | None, ...]
+    next_debug_ready = QtCore.Signal(object)  # tuple[str | None, ...]
     # Cold Clear 2プロセスとの通信で致命的なエラーが起きた時に発行する。
     # 以前はstart_thinking/poll_suggestion内の例外を一切捕まえておらず、
     # Cold Clear 2プロセスが何らかの理由でクラッシュすると、ワーカースレッド
     # 全体が例外で停止し、UIは正常に見えるのに裏では提案が二度と更新されない
     # という気付きにくい壊れ方をする恐れがあった。ここで検知してメイン
     # スレッドに伝え、ユーザーに分かる形で支援モードを終了させる。
-    fatal_error = QtCore.pyqtSignal(str)
+    fatal_error = QtCore.Signal(str)
     # 観測の FPS(1秒ごと)。上のバーに出す
-    fps_ready = QtCore.pyqtSignal(float)
+    fps_ready = QtCore.Signal(float)
 
     # 有意な変化がない間、CPU使用率を抑えるための最小待機時間。
     # 短すぎるとポーリングでCPUを占有し、長すぎると反応が遅れる。

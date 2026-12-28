@@ -19,7 +19,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from uedock import character_select, key_relay, virtual_controller as vc
 from uedock.extension import Extension
@@ -311,7 +311,7 @@ def _exclude_from_capture(widget: QtWidgets.QWidget) -> bool:
 class SharedSide(QtCore.QObject):
     """上のバーとパッドで共通の「押す側」(1P / 2P)。"""
 
-    changed = QtCore.pyqtSignal(str)
+    changed = QtCore.Signal(str)
 
     def __init__(self, value: str = "2p") -> None:
         super().__init__()
@@ -475,7 +475,7 @@ BAR_STYLE = ("QPushButton { color: white; background: #111; border: 1px solid #5
 class CharacterPicker(QtCore.QObject):
     """「キャラ選択」: 2P の思考エンジンに合わせたキャラクターを、別のスレッドで選ぶ。選んでいる間にもう一度押すと中止する。"""
 
-    told = QtCore.pyqtSignal(str)  # 結果の知らせ(別のスレッドから画面へ渡す)
+    told = QtCore.Signal(str)  # 結果の知らせ(別のスレッドから画面へ渡す)
 
     def __init__(self) -> None:
         super().__init__()

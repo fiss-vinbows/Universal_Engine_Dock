@@ -12,7 +12,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定を使わない
-from PyQt6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from uedock.capture.game_window import GameWindow  # noqa: E402
 from uedock.game_mode import LAYOUT_SOLO, LAYOUT_VERSUS, AssistRequest, EngineSpec, SideSetup  # noqa: E402
@@ -46,11 +46,11 @@ class FakeClient:
 class FakeWorker(QtCore.QObject):
     """AssistWorker の代わり。観測のスレッドは動かさず、渡された設定を覚える。"""
 
-    draw_data_ready = QtCore.pyqtSignal(object)
-    plan_text_ready = QtCore.pyqtSignal(object)
-    next_debug_ready = QtCore.pyqtSignal(object)
-    fatal_error = QtCore.pyqtSignal(str)
-    fps_ready = QtCore.pyqtSignal(float)
+    draw_data_ready = QtCore.Signal(object)
+    plan_text_ready = QtCore.Signal(object)
+    next_debug_ready = QtCore.Signal(object)
+    fatal_error = QtCore.Signal(str)
+    fps_ready = QtCore.Signal(float)
     made: list["FakeWorker"] = []
 
     def __init__(self, calibration, cold_clear, debug_log_path, **kw) -> None:  # noqa: ANN001, ANN003

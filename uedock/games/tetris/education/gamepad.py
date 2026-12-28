@@ -1,6 +1,6 @@
 """教育モードのUSBコントローラー入力(Windows標準のwinmmジョイスティックAPI)。
 
-PyQt6にはゲームパッドの入力機能が無いため、追加のライブラリを入れずに使える
+PySide6にはゲームパッドの入力機能が無いため、追加のライブラリを入れずに使える
 Windows標準のwinmm.dll(joyGetPosEx)をctypesで呼ぶ。一般的なUSBゲームパッド
 (DirectInput互換)とXInput系(Xboxコントローラー等)の両方が見える。
 

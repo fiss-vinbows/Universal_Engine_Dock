@@ -22,7 +22,7 @@ def _start_assist(request: AssistRequest):  # noqa: ANN202
 
 def _side_panel(side: str, parent):  # noqa: ANN001, ANN202
     """支援の設定(テンプレ・DPC・TDTD・継続パフェ等)。切り替えるたびにサイドごとのファイルへ保存される。"""
-    from PyQt6 import QtWidgets
+    from PySide6 import QtWidgets
 
     from uedock.games.tetris.assist_view import AssistSettingsPanel
     from uedock.games.tetris.session import side_view_path
@@ -44,7 +44,7 @@ def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001
 
 def _independent(window):  # noqa: ANN001, ANN202
     """メイン画面は支援モードの間隠れるので、親を持たない独立したウィンドウにし、閉じたら片付ける。"""
-    from PyQt6 import QtCore
+    from PySide6 import QtCore
 
     window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
     return window

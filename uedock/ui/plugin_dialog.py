@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..plugin_loader import PluginManager, load_extra_dirs, plugin_dir
 from .toggle_switch import ToggleSwitch

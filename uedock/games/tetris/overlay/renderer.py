@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PyQt6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui
 
 from uedock.games.tetris.vision.piece_colors import PIECE_COLORS
 

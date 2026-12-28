@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .capture.game_window import content_rect
 from . import i18n
@@ -222,9 +222,7 @@ def match_obs_blending(image: QtGui.QImage) -> QtGui.QImage:
     a' = 1 − (1−a)^γ(170/255 の黒の下地は 0.91 になる)。白っぽい点は少し薄くなる。不透明・透明の点は変えない。"""
     rgba = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)  # 乗算済みでない色
     w, h = rgba.width(), rgba.height()
-    ptr = rgba.bits()
-    ptr.setsize(rgba.sizeInBytes())
-    pixels = np.frombuffer(ptr, np.uint8).reshape(h, rgba.bytesPerLine() // 4, 4)[:, :w]
+    pixels = np.frombuffer(rgba.bits(), np.uint8).reshape(h, rgba.bytesPerLine() // 4, 4)[:, :w]
     alpha = pixels[:, :, 3]
     ys, xs = np.nonzero((alpha > 0) & (alpha < 255))
     if len(ys) == 0:
@@ -407,7 +405,7 @@ class ObsOutput(QtCore.QObject):
     window_provider はゲームのウィンドウを返す関数(find_game_window)。分からない時(手動キャリブレーション)は、
     取り込みから外したウィンドウのあるディスプレイ全体を描画領域とみなす。"""
 
-    changed = QtCore.pyqtSignal()  # 状態(つながっているか・エラー)が変わった
+    changed = QtCore.Signal()  # 状態(つながっているか・エラー)が変わった
 
     def __init__(
         self,
