@@ -187,8 +187,8 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 ### lemon-tea-2 を使う
 
 [lemon-tea-2](https://github.com/citrus610/lemon-tea-2)(MIT License)は、配布元のままでは動きません。
-標準プラグイン「TBP エンジン」に、自分の PC で動く形に組み立てる `build.bat` が入っています([手順](../plugins/tbp_engines/lemon-tea-2/README.md))。
-組み立てて起動し直すと一覧に出るので、「エンジンの登録…」での追加は要りません。
+メイン画面の「追加エンジン…」で、自分の PC で動く形に組み立てられます([手順](../plugins/extra_engines/lemon-tea-2/README.md))。
+組み立てると一覧に出るので、「エンジンの登録…」での追加は要りません。
 
 ### 流れ
 
@@ -290,9 +290,9 @@ Python では `-u` を付けるか、`print(..., flush=True)` を使ってくだ
 ### ghoti・lys を使う
 
 [ghoti](https://github.com/morioprog/ghoti) と [lys](https://github.com/citrus610/lys)(どちらも MIT License)は、配布元のままでは動きません。
-標準プラグイン「ぷよエンジン」に、自分の PC で動く形に組み立てる `build.bat` が入っています
-([ghoti の手順](../plugins/puyo_engines/ghoti/README.md)・[lys の手順](../plugins/puyo_engines/lys/README.md))。
-組み立てて起動し直すと一覧に出るので、「エンジンの登録…」での追加は要りません。
+メイン画面の「追加エンジン…」で、自分の PC で動く形に組み立てられます
+([ghoti の手順](../plugins/extra_engines/ghoti/README.md)・[lys の手順](../plugins/extra_engines/lys/README.md))。
+組み立てると一覧に出るので、「エンジンの登録…」での追加は要りません。
 
 ### 流れ
 

@@ -416,6 +416,10 @@ class MainWindow(QtWidgets.QWidget):
         self._tool_layout.insertWidget(self._tool_layout.count() - 1, widget)
         self._locked_widgets.append(widget)
 
+    def engines_changed(self) -> None:
+        """プラグインの思考エンジン(Plugin.engines)が増減した時に呼ぶ。サイドの思考エンジンの一覧を出し直す(選択は残る)。"""
+        self._refresh_sides()
+
     def active_extensions(self) -> list:
         """有効なプラグインの拡張。"""
         enabled = {p.id for p in self.plugins.enabled}

@@ -205,7 +205,7 @@ def mask_home_path(exe: Path) -> None:
 
 
 # プラグインのフォルダにあっても配布物に入れないもの。手元で組み立てたエンジンの exe と、その時に取得した配布元のソース
-# (plugins/tbp_engines。利用者が自分の PC で組み立てるもので、組み立てた PC の CPU に合わせてあるため)
+# (plugins/extra_engines。利用者が自分の PC で組み立てるもので、組み立てた PC の CPU に合わせてあるため)
 PLUGIN_IGNORE = ("__pycache__", ".gitignore", "upstream", "*.exe", "*.zip")
 
 

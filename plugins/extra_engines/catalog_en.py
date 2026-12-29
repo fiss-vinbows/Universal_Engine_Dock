@@ -1,0 +1,26 @@
+"""「追加エンジン」プラグインの英語の訳(書き方は uedock/i18n.py の Catalog)。"""
+
+ENTRIES = {
+    '追加エンジン': 'Extra engines',
+    '追加エンジン…': 'Extra engines…',
+    '公開されている思考エンジン(ぷよの ghoti・lys、テトリスの lemon-tea-2)を使えるようにします。メイン画面の「追加エンジン…」で組み立てると、思考エンジンの一覧に並びます': 'Lets you use published engines (ghoti and lys for Puyo, lemon-tea-2 for Tetris). Build them from "Extra engines…" in the main window and they appear in the engine list',
+    '公開されている思考エンジン(ghoti・lys・lemon-tea-2)を組み立てて、使えるようにします': 'Build published engines (ghoti, lys, lemon-tea-2) so that you can use them',
+    '公開されている思考エンジンを、この PC で組み立てて使えるようにします。エンジンの本体は同梱していません。\n組み立てたエンジンは、メイン画面の「思考エンジン」の一覧に並びます。': 'Build published engines on this PC and use them. The engines themselves are not bundled.\nEngines you build appear in the "Engine" list of the main window.',
+    '自分で用意したエンジンは、メイン画面の「エンジンの登録…」から足せます。': 'To add an engine you already have, use "Register engines…" in the main window.',
+    '{} 作、MIT License': 'By {}, MIT License',
+    '組み立てに要るもの: C++ のコンパイラ WinLibs(無料。空き容量 1〜2GB)': 'Needed to build: WinLibs, a C++ compiler (free, 1-2 GB of disk space)',
+    '組み立てに要るもの: Rust(無料。空き容量 数GB)。AVX2 と BMI2 に対応した CPU でだけ動きます': 'Needed to build: Rust (free, several GB of disk space). Runs only on CPUs with AVX2 and BMI2',
+    '使えます': 'Ready',
+    'まだ組み立てていません': 'Not built yet',
+    '組み立てています。黒い画面の表示を見て、終わったらその画面を閉じてください': 'Building. Watch the console window and close it when it is done',
+    '組み立てられませんでした。「手順…」の「うまくいかない時」を見てください': 'The build failed. See the troubleshooting table in "Steps (Japanese)…"',
+    '組み立て直せませんでした(前に組み立てたものを使います)。「手順…」の「うまくいかない時」を見てください': 'The rebuild failed (the previous build is still used). See the troubleshooting table in "Steps (Japanese)…"',
+    '組み立てられません': 'Cannot build',
+    '組み立てる': 'Build',
+    '組み立て直す': 'Rebuild',
+    '配布元からソースを取得し、この PC で組み立てます(黒い画面が開きます。1〜数分かかります)': 'Downloads the source from the author and builds it on this PC (opens a console window; takes one to a few minutes)',
+    '手順…': 'Steps (Japanese)…',
+    'コンパイラの入れ方と、うまくいかない時の直し方を出します': 'Shows how to install the compiler and what to do when the build fails. For English, see docs/ENGINE_SPEC.en.md',
+    '{} の手順': 'Steps for {}',
+    '配布元を開く': "Open the author's page",
+}

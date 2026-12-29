@@ -93,7 +93,7 @@ try {
 
     Write-Host ""
     Write-Host "できました: $PSScriptRoot\lemon-tea-2.exe" -ForegroundColor Green
-    Write-Host "Universal Engine Dock を起動し直し、思考エンジンで lemon-tea-2 を選んでください。"
+    Write-Host "この画面を閉じて、Universal Engine Dock の思考エンジンで lemon-tea-2 を選んでください(一覧に無い時は「追加エンジン…」を開き直す)。"
 }
 catch { Stop-Build $_.Exception.Message }
 finally { if (Test-Path "new.exe") { Remove-Item "new.exe" -Force -ErrorAction SilentlyContinue } }

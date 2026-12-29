@@ -91,5 +91,5 @@ function Complete-Build([string]$Name, [string[]]$Arguments = @()) {
     catch { Stop-Build "$Name.exe を置き換えられません。Universal Engine Dock を閉じてから、もう一度実行してください" }
     Write-Host ""
     Write-Host "できました: $($PWD.ProviderPath)\$Name.exe" -ForegroundColor Green
-    Write-Host "Universal Engine Dock を起動し直し、思考エンジンで $Name を選んでください。"
+    Write-Host "この画面を閉じて、Universal Engine Dock の思考エンジンで $Name を選んでください(一覧に無い時は「追加エンジン…」を開き直す)。"
 }

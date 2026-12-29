@@ -186,7 +186,7 @@ The line of play after the next move is an extension that TBP does not have (`pl
 ### Using lemon-tea-2
 
 [lemon-tea-2](https://github.com/citrus610/lemon-tea-2) (MIT License) does not work as it is.
-The bundled "TBP engines" plugin has a `build.bat` that builds a working version on your PC.
+"Extra engines…" in the main window builds a working version on your PC.
 
 1. Install the compiler in PowerShell (about 1 GB)
 
@@ -194,8 +194,8 @@ The bundled "TBP engines" plugin has a `build.bat` that builds a working version
    winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
    ```
 
-2. Double-click `plugins/tbp_engines/lemon-tea-2/build.bat`. It downloads the source, builds it and checks that it answers (messages are in Japanese; the last line in green means success)
-3. Restart the dock and choose `lemon-tea-2`. You do not need "Register engines…"
+2. Open "Extra engines…" in the main window and press "Build" for lemon-tea-2. A console window opens. It downloads the source, builds it and checks that it answers (messages are in Japanese; the last line in green means success)
+3. Close the console window and choose `lemon-tea-2` in the engine list. You do not need "Register engines…"
 
 ### Flow
 
@@ -297,7 +297,7 @@ Our own format (the one YamaNEKO uses). **Each request is completed by one line 
 ### Using ghoti and lys
 
 [ghoti](https://github.com/morioprog/ghoti) and [lys](https://github.com/citrus610/lys) (both MIT License) do not work as they are.
-The bundled "Puyo engines" plugin has a `build.bat` for each that builds a working version on your PC.
+"Extra engines…" in the main window builds a working version of each on your PC.
 
 1. Install the compiler
    - **ghoti** — [Rust](https://www.rust-lang.org/tools/install). If the installer offers the Visual Studio C++ components, install them too. The CPU must support AVX2 and BMI2
@@ -307,8 +307,8 @@ The bundled "Puyo engines" plugin has a `build.bat` for each that builds a worki
      winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
      ```
 
-2. Double-click `plugins/puyo_engines/ghoti/build.bat` or `plugins/puyo_engines/lys/build.bat`. It downloads the source, builds it and checks that it answers (messages are in Japanese; the last line in green means success)
-3. Restart the dock and choose `ghoti` or `lys`. You do not need "Register engines…"
+2. Open "Extra engines…" in the main window and press "Build" for ghoti or lys. A console window opens. It downloads the source, builds it and checks that it answers (messages are in Japanese; the last line in green means success)
+3. Close the console window and choose `ghoti` or `lys` in the engine list. You do not need "Register engines…"
 
 ### Flow
 

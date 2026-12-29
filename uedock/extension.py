@@ -4,7 +4,8 @@
 Extension を1つずつ作り、有効なものだけを次の時に呼ぶ。どれも既定は何もしない。
 
 メイン画面(uedock/ui/main_window.py):
-- install(window): メイン画面を作った後。window.add_side_widget(side, widget)・window.add_tool_widget(widget) で項目を足せる
+- install(window): メイン画面を作った後。window.add_side_widget(side, widget)・window.add_tool_widget(widget) で項目を足せる。
+  プラグインの思考エンジン(Plugin.engines)の中身を変えた時は window.engines_changed() を呼ぶ(一覧を出し直す)
 - refresh(window, enabled): プラグインの有効・無効が変わった後(足した項目の見せ方を変える)
 - prepare(window, requests): 支援モードを始める直前。始められない理由を返すと始めない。始めるものの一覧を差し替えてもよい(下の説明)
 - started(window, sessions) / stopped(window): 支援モードを始めた後・終えた後

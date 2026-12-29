@@ -13,24 +13,24 @@
    ```powershell
    winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
    ```
-2. **`build.bat` をダブルクリックする**
-   Universal Engine Dock の「プラグイン…」→「フォルダを開く」で開くフォルダの、`tbp_engines/lemon-tea-2/` の中にあります。
-   配布元からソースを取得して組み立てます。「できました」と出れば完了です。
-3. **Universal Engine Dock を起動し直し**、思考エンジンで `lemon-tea-2` を選ぶ
+2. **「追加エンジン…」を開き、lemon-tea-2 の「組み立てる」を押す**
+   黒い画面が開き、配布元からソースを取得して組み立てます。「できました」と出れば完了なので、その画面を閉じます。
+   (このフォルダの `build.bat` をダブルクリックしても同じです)
+3. **思考エンジンで `lemon-tea-2` を選ぶ**
 
 ## うまくいかない時
 
 | 症状 | 対処 |
 |---|---|
-| 「g++ がありません」と出る | 手順1をしてから、もう一度 `build.bat` を実行する |
-| ソースを取得できない | [この版の zip](https://github.com/citrus610/lemon-tea-2/archive/edc3915b67863ed4c2fb10ad3fa218ac0a46889d.zip) をブラウザで取得し、展開せずにこのフォルダへ置いて `build.bat` を実行する |
+| 「g++ がありません」と出る | 手順1をしてから、もう一度「組み立てる」を押す |
+| ソースを取得できない | [この版の zip](https://github.com/citrus610/lemon-tea-2/archive/edc3915b67863ed4c2fb10ad3fa218ac0a46889d.zip) をブラウザで取得し、展開せずにこのフォルダ(「追加エンジン…」の「フォルダを開く」)へ置いて「組み立てる」を押す |
 | `lto-wrapper` の warning が出る | 問題ない。最後に「できました」と出ていれば使える |
-| 「置き換えられません」と出る | Universal Engine Dock を閉じてから実行する |
-| 一覧に出ない | このフォルダに `lemon-tea-2.exe` があるか確かめ、Universal Engine Dock を起動し直す |
+| 「置き換えられません」と出る | エンジンを使っている画面(シミュレーターなど)を閉じてから、もう一度押す。だめなら Universal Engine Dock を閉じ、`build.bat` をダブルクリックする |
+| 一覧に出ない | このフォルダに `lemon-tea-2.exe` があるか確かめ、「追加エンジン…」を開き直す |
 
 できた exe は組み立てた PC の CPU に合わせてあります。ほかの PC では動かないことがあるので、その PC で組み立て直してください。
 
-Universal Engine Dock を新しい版にした時は、新しい版のフォルダで `build.bat` をもう一度実行します。
+Universal Engine Dock を新しい版にした時は、新しい版の「追加エンジン…」でもう一度組み立てます。
 同じ PC なら、前の版の `lemon-tea-2.exe` を同じ場所へ写しても使えます。
 
 ## 中身

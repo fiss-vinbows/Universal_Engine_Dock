@@ -5,7 +5,8 @@
 
 プラグインができること:
 - game_modes: ゲームモードを足す(uedock/game_mode.py の GameMode。スワップ・フュージョンなど)
-- engines: 思考エンジンを足す({ゲームモードの ID: [EngineSpec]})。メイン画面の思考エンジンの一覧に並ぶ
+- engines: 思考エンジンを足す({ゲームモードの ID: [EngineSpec]})。メイン画面の思考エンジンの一覧に並ぶ。
+  動いている間に増減させる時は、この辞書の中身を入れ替えて window.engines_changed() を呼ぶ(plugins/extra_engines が使う)
 - languages: 表示の言語を足す(情報パネルの行ごとの置き換え関数と、画面の文言の訳。メイン画面の「表示の言語」で選ぶ)
 - translations: ほかのプラグインの表示の言語に、自分の画面の文言の訳を足す
 - features: 機能の許可。ゲームモードやほかの部品が has_feature() で確かめる名前の集まり
