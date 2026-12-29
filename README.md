@@ -166,5 +166,6 @@ venv\Scripts\pip install -r requirements.txt
 ## ライセンスと出典
 
 - 本体は [GPL v3](LICENSE)。同梱するライブラリとエンジンのライセンス文は、配布物の `licenses/` にある
+- 画面の部品に [Qt](https://www.qt.io/) と [PySide6](https://pyside.org)(LGPL v3、Copyright (C) The Qt Company Ltd. and other contributors)を使っている。LGPL v3 と GPL v3 の全文も `licenses/` にある(ソースでは `tools/third_party_licenses/`)
 - テトリスの開幕テンプレの図は[テトリス堂](https://shiwehi.com/tetris/)を出典とする(各図の URL はデータに記載)
 - 画面の読み取りに使う小さな見本画像(`vision/templates/`)はゲームの画面から切り出したもので、権利は各社にある

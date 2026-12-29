@@ -216,6 +216,10 @@ class MainWindowTest(unittest.TestCase):
         dialog = about_dialog.AboutDialog()
         self.addCleanup(dialog.deleteLater)
         self.assertIn(VERSION, dialog.version_label.text())
+        texts = "\n".join(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
+        for need in ("PySide6", "LGPL v3", "Copyright (C) The Qt Company Ltd.", "licenses/"):
+            self.assertIn(need, texts, "Qt と PySide6 の表示が欠けている")
+        self.assertIn(GITHUB_URL, dialog.url_label.text())
         with patch.object(about_dialog.QtGui.QDesktopServices, "openUrl") as opened:
             dialog.github_btn.click()
             dialog.releases_btn.click()

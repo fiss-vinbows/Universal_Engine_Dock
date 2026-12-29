@@ -166,5 +166,6 @@ Code comments are in Japanese.
 ## License and credits
 
 - The tool itself is under [GPL v3](LICENSE). License texts of the bundled libraries and engines are in `licenses/` of the release
+- The user interface uses [Qt](https://www.qt.io/) and [PySide6](https://pyside.org) (LGPL v3, Copyright (C) The Qt Company Ltd. and other contributors). The full texts of LGPL v3 and GPL v3 are also in `licenses/` (`tools/third_party_licenses/` in the source)
 - The Tetris opener diagrams come from [テトリス堂 (Tetris-do)](https://shiwehi.com/tetris/) (the URL of each diagram is in the data)
 - The small sample images used to read the screen (`vision/templates/`) are cut out of the game screen and belong to their respective owners

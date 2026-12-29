@@ -26,7 +26,10 @@ class AboutDialog(QtWidgets.QDialog):
         self.url_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
         self.url_label.linkActivated.connect(self._open)
         root.addWidget(self.url_label)
+        # Qt と PySide6 の行は、LGPL v3 の4条(使っていることと著作権の表示、ライセンス文の場所)のために要る
         note = QtWidgets.QLabel("ライセンス: GPL v3(同梱するもののライセンス文は licenses/ にあります)\n"
+                                "画面の部品に Qt と PySide6(LGPL v3)を使っています。Copyright (C) The Qt Company Ltd. and other contributors。"
+                                "LGPL v3 と GPL v3 の全文も licenses/ にあります。\n"
                                 "非公式のファンツールで、株式会社セガおよび The Tetris Company とは関係ありません。")
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
