@@ -556,6 +556,9 @@ class PlayerTracker:
     # 開始前の枠の入れ替わり(前の試合の残り→カウントダウンの第1・2手、カウントダウン→開始)を spawn に
     # すると、出現しない組ぷよの手番ができて提案がずれた
     _prestart_first: Pair | None = None
+    # その入れ替わりで、枠が1つずれたか(旧ネクネクが新しいネクストになった)。前の試合の残りからの入れ替わりではなく、
+    # 本当の開始だった証拠になる
+    _prestart_shifted: bool = False
     # 対戦が始まった別の証拠(相手の初手を検出した)がある。あれば自分の初手は「動いた」のを待たずに確定する
     start_confirmed: bool = False
     # 開始を軸ぷよ1個で判定する: 開始前の枠の入れ替わりの時刻、相手の初手から分かった自分の
@@ -945,6 +948,7 @@ class PlayerTracker:
                 self._initial_spawn_t = None
             if self.current_pair is None:
                 self._prestart_first = self.next1
+                self._prestart_shifted = n1 == self.next2
             self.next1, self.next2 = n1, n2
             events.append(TrackerEvent("next_prestart", snap.t, f"first={self._prestart_first} next={n1} nextnext={n2} (開始前の枠の入れ替わり)"))
         elif n1 != self.next1:
@@ -978,6 +982,7 @@ class PlayerTracker:
                 self._prestart_swap_t = snap.t
                 self._prestart_swap_seen_t = self._next_candidate_t
                 self._prestart_first = self.next1
+                self._prestart_shifted = True  # ネクストとネクネクが同じ組なので、表示が変わらなくても1つずれている
                 self.next2 = n2
                 events.append(TrackerEvent("next_prestart", snap.t, f"first={self._prestart_first} next={self.next1} nextnext={n2} (開始前の枠の入れ替わり、同じ組ぷよ)"))
                 return
@@ -1895,9 +1900,10 @@ class PlayerTracker:
             # 対戦の開始を確認済み(相手の初手を検出)で、2個が開始前の枠の第1手と同じ色なら、動くのを待たずに
             # 確定する。動くのを待つと自然落下で1段下がるまで
             # (0.7〜1.3秒)初手が遅れ、相手に数手の差をつけられた
-            # 直前の入れ替わりで枠から消えた組と1色同じなら、枠の読みを信じる。出現の瞬間の色の読みは外れやすい
+            # 直前の入れ替わりで枠から消えた組と1色同じなら、枠の読みを信じる。出現した組ぷよの色の読みは外れやすい
+            shares = first is not None and bool(set(first) & set(colors))
             recent_swap = self._prestart_swap_t is not None and snap.t - self._prestart_swap_t <= START_SWAP_RECENT_SECONDS
-            framed = first is not None and (tuple(sorted(first)) == colors or (recent_swap and bool(set(first) & set(colors))))
+            framed = first is not None and (tuple(sorted(first)) == colors or (recent_swap and shares))
             confirmed_start = self.start_confirmed and framed
             if not confirmed_start:
                 cand = self._initial_candidate
@@ -1913,7 +1919,8 @@ class PlayerTracker:
             if first is not None and sorted(first) == sorted((k1, k2)):
                 self.current_pair = first  # 開始前の枠で見えていた第1手(子・軸の向きも枠どおり)
                 note = "initial: 開始前の枠の第1手と一致"
-            elif framed:
+            elif framed or (shares and self._prestart_shifted):
+                # 気づくのが遅れて入れ替わりから時間が経っていても、枠が1つずれたのを見ていれば、消えた組が初手だと分かる
                 note = f"initial: 開始前の枠の第1手(出現の読みは {self.current_pair})"
                 self.current_pair = first
             if confirmed_start:

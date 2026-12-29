@@ -344,18 +344,38 @@ class TrackerFlowTest(unittest.TestCase):
         cand = [e for e in f.events if e.kind == "spawn"]
         self.assertEqual(tr.current_pair, (B, Y))
         self.assertIn("出現の読みは", cand[0].detail)
-        # 入れ替わりから時間が経っていれば(枠の第1手を信じる根拠が弱い)、従来どおり見えた2個
+
+    def _late_start(self, old: tuple, new: tuple, seen: tuple) -> Feeder:
+        """枠が old から new へ入れ替わり、1秒近くたってから、落ちてくる2個を seen と読んだ時。old・new は (ネクスト, ネクネク)。"""
         f = Feeder()
-        f.feed(grid([]), (B, Y), (R, R), frames=NEXT_STABLE_FRAMES)
-        f.feed(grid([]), (R, R), (Y, Y), frames=NEXT_STABLE_FRAMES)
-        f.feed(grid([]), (R, R), (Y, Y), seconds=0.6)
-        f.tracker._detect_start_by_axis = lambda *a: False  # type: ignore[method-assign]
+        f.feed(grid([]), *old, frames=NEXT_STABLE_FRAMES)
+        f.feed(grid([]), *new, frames=NEXT_STABLE_FRAMES)
+        f.feed(grid([]), *new, seconds=0.9)
         f.tracker.start_confirmed = True
-        f.feed(cells, (R, R), (Y, Y), frames=3)
-        cells2 = grid([])
-        cells2[2][2], cells2[3][2] = Y, Y  # 1段下がった
-        f.feed(cells2, (R, R), (Y, Y), frames=1)
-        self.assertEqual(f.tracker.current_pair, (Y, Y))
+        for top in (5, 7):
+            cells = grid([])
+            cells[top][0], cells[top + 1][0] = seen
+            self.assertIsNone(f.tracker.current_pair)  # 入れ替わりから時間が経っていれば、動くのを待つ
+            f.feed(cells, *new, frames=1)
+        return f
+
+    def test_late_start_trusts_the_frame_after_a_real_shift(self) -> None:
+        # 3列目の上に出た所を見逃し、気づくのが遅れて、初手 (紫, 赤) を紫紫と読んだ。枠が1つずれたのを見ているので、
+        # 時間が経っていても枠から消えた組を初手にする
+        f = self._late_start(((P, R), (P, Y)), ((P, Y), (Y, R)), (P, P))
+        self.assertEqual((f.tracker.current_pair, f.tracker.next1, f.tracker.next2), ((P, R), (P, Y), (Y, R)))
+        self.assertIn("出現の読みは", [e for e in f.events if e.kind == "spawn"][0].detail)
+        # 第1手と第2手が同じ組ぷよで、ネクネクだけが変わった入れ替わりも同じ
+        f = self._late_start(((P, R), (P, R)), ((P, R), (Y, R)), (P, P))
+        self.assertEqual(f.tracker.current_pair, (P, R))
+
+    def test_late_start_uses_the_visible_pair_without_a_shift(self) -> None:
+        # 枠が1つずれていない(前の試合の残りからの入れ替わりかもしれない)なら、時間が経った後は見えた2個にする
+        f = self._late_start(((P, R), (G, G)), ((P, Y), (Y, R)), (P, P))
+        self.assertEqual(f.tracker.current_pair, (P, P))
+        # 1つずれていても、色が1つも合わなければ見えた2個にする
+        f = self._late_start(((P, R), (P, Y)), ((P, Y), (Y, R)), (G, G))
+        self.assertEqual(f.tracker.current_pair, (G, G))
 
     def test_start_after_reset_uses_visible_pair(self) -> None:
         # 開始の入れ替わりの直後に新しい試合のリセットが入り、作り直した追跡は入れ替わり後の枠
