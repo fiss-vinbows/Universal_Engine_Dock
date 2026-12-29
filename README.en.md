@@ -7,6 +7,10 @@
 **Universal Engine Dock (UED) is a free, open-source Windows tool that connects interchangeable Puyo Puyo and Tetris engines (AI bots) to Puyo Puyo Tetris 2.**
 It reads the board of the Steam version from the screen and shows the selected engine's next move on top of the game. Simulators and practice screens are included.
 
+> The **full-auto plugin** (the AI plays the game itself, for local matches against you or matches against the in-game CPU) is distributed separately.
+> Download: <https://fiss-vinbows.jp/universal-engine-dock/> (in Japanese)
+> It needs version 0.2.0 or later. **Do not use it in online matches.**
+
 | Item | Details |
 |---|---|
 | Supported game | Puyo Puyo Tetris 2 on Steam (Puyo and Tetris, versus and solo) |
