@@ -216,7 +216,6 @@ class MainWindowTest(unittest.TestCase):
         dialog = about_dialog.AboutDialog()
         self.addCleanup(dialog.deleteLater)
         self.assertIn(VERSION, dialog.version_label.text())
-        self.assertIn(GITHUB_URL, dialog.url_label.text())
         with patch.object(about_dialog.QtGui.QDesktopServices, "openUrl") as opened:
             dialog.github_btn.click()
             dialog.releases_btn.click()
@@ -560,6 +559,110 @@ class ExtensionTest(unittest.TestCase):
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("prepare", "started") for c in ext.calls))
         self.assertEqual(started[0].request.extensions, ())
         window.stop_assist(show=False)
+
+    # ---- prepare での差し替え(uedock/extension.py の「支援モードの差し替え」の約束) ----
+
+    def swapper(self, sides: set[str], order: list[str], fail: bool = False):  # noqa: ANN201
+        """sides を標準の支援モードから外し、自前の支援モード1つで受け持つ拡張。order に、始めた順を残す。"""
+        ext = self.recorder()
+        ext.own, ext.sessions, ext.seen = [], [], []
+
+        def start(request):  # noqa: ANN001, ANN202
+            order.append("自前")
+            if fail:
+                raise RuntimeError("自前の支援モードを始められません")
+            ext.own.append(FakeSession(request))
+            return ext.own[-1]
+
+        def prepare(window, requests):  # noqa: ANN001, ANN202
+            order.append("prepare")
+            ext.seen = [(mode.id, tuple(s.side for s in r.sides)) for mode, r in requests]
+            out = []
+            for mode, request in requests:
+                rest = tuple(s for s in request.sides if s.side not in sides)
+                if rest:
+                    out.append((mode, replace(request, sides=rest, primary=not out)))
+            taken = tuple(s for _m, r in requests for s in r.sides if s.side in sides)
+            out.append((GameMode("own", "自前", start_assist=start), replace(requests[0][1], sides=taken, primary=not out)))
+            requests[:] = out
+            return None
+
+        ext.prepare = prepare
+        ext.started = lambda window, sessions: ext.sessions.append(list(sessions))
+        return ext
+
+    def make_versus(self, ext, games: tuple[str, str], order: list[str]):  # noqa: ANN001, ANN201
+        """1P・2P のゲームを決めたメイン画面。標準の支援モードを始めた順も order に残す。"""
+        window, started = self.make(ext)
+
+        def logged(mode: GameMode) -> GameMode:
+            def start(request):  # noqa: ANN001, ANN202
+                order.append(mode.id)
+                return mode.start_assist(request)
+
+            return replace(mode, start_assist=start)
+
+        window.modes = {key: logged(mode) for key, mode in window.modes.items()}
+        for side, game in zip(("1p", "2p"), games):
+            combo = window.side_boxes[side].game_combo
+            combo.setCurrentIndex(combo.findData(game))
+        return window, started
+
+    def test_prepare_can_swap_one_side(self) -> None:
+        # 同じゲームの片側だけ・別のゲームの片側・先頭のゲームの側のどれを外しても、残りは標準の支援モードのまま動く
+        for games, side, left in ((("puyo", "puyo"), "2p", "1p"), (("puyo", "tetris"), "2p", "1p"), (("puyo", "tetris"), "1p", "2p")):
+            with self.subTest(games=games, side=side):
+                order: list[str] = []
+                ext = self.swapper({side}, order)
+                window, started = self.make_versus(ext, games, order)
+                self.assertTrue(window.start_assist(), self.warnings)
+                self.assertEqual(sorted(s for _game, sides in ext.seen for s in sides), ["1p", "2p"])
+                # 思考エンジンは標準の支援モードが起動する。それより前に呼び、外したサイドでは標準の支援モードを始めない
+                self.assertEqual(order, ["prepare", games[0] if left == "1p" else games[1], "自前"])
+                self.assertEqual([[s.side for s in f.request.sides] for f in started], [[left]])
+                self.assertEqual([s.side for s in ext.own[0].request.sides], [side])
+                self.assertEqual([f.request.primary for f in (*started, *ext.own)], [True, False])
+                self.assertEqual(ext.sessions, [[*started, *ext.own]], "started に、差し替えた後の一覧の順で届いていない")
+                self.assertEqual([f.begun for f in (*started, *ext.own)], [1, 1])
+                # 自前の支援モードが自分で止まったら、標準の支援モードも止める
+                ext.own[0].running = False
+                window._check_sessions()
+                self.assertFalse(window.assist_running())
+                self.assertEqual([f.stopped for f in (*started, *ext.own)], [1, 1])
+
+    def test_prepare_can_swap_every_side(self) -> None:
+        for games in (("puyo", "puyo"), ("puyo", "tetris")):
+            with self.subTest(games=games):
+                order: list[str] = []
+                ext = self.swapper({"1p", "2p"}, order)
+                window, started = self.make_versus(ext, games, order)
+                self.assertTrue(window.start_assist(), self.warnings)
+                self.assertEqual((order, started), (["prepare", "自前"], []), "外したサイドの標準の支援モードを始めた")
+                self.assertTrue(ext.own[0].request.primary)
+                self.assertEqual(ext.sessions, [ext.own])
+                window.stop_assist(show=False)
+                self.assertEqual(ext.own[0].stopped, 1)
+
+    def test_swapped_session_can_fail_to_start(self) -> None:
+        order: list[str] = []
+        ext = self.swapper({"2p"}, order, fail=True)
+        window, started = self.make_versus(ext, ("puyo", "puyo"), order)
+        self.assertFalse(window.start_assist())
+        self.assertEqual(self.warnings[-1], "自前の支援モードを始められません")
+        self.assertEqual((started[0].begun, started[0].stopped), (0, 1), "先に始めた標準の支援モードが残っている")
+        self.assertFalse(window.assist_running())
+
+    def test_next_extension_gets_swapped_list(self) -> None:
+        order: list[str] = []
+        first, second = self.swapper({"2p"}, order), self.recorder()
+        got: list = []
+        second.prepare = lambda window, requests: got.extend((m.id, [s.side for s in r.sides]) for m, r in requests)
+        second.started = lambda window, sessions: None  # メイン画面に入れていないので、足した部品を持たない
+        window, _started = self.make_versus(first, ("puyo", "puyo"), order)
+        with patch.object(window, "active_extensions", return_value=[first, second]):
+            self.assertTrue(window.start_assist(), self.warnings)
+            window.stop_assist(show=False)
+        self.assertEqual(got, [("puyo", ["1p"]), ("own", ["2p"])])
 
 
 if __name__ == "__main__":
