@@ -98,7 +98,7 @@ To load a plugin kept outside the Universal Engine Dock folder, choose its folde
 | The dots are misplaced | Is the window 16:9? Is another window covering the game? |
 | An engine shows "(not found)" | Was the exe in `engines/` quarantined by security software? |
 | "Already running" | It cannot be started twice. Choose both 1P and 2P in the main window |
-| It is slow | For Puyo, reduce "CPU use" or turn on "Lower the engine's priority" |
+| It is slow | For Puyo, turn on "Lower the engine's priority" |
 | It crashes | See `crash_log.txt` in the same folder as the exe |
 
 When you report a problem, include the version shown in "About…". Turn on "Write recognition results and suggestions to a log (debug_logs/)" and reproduce it. A record is left in `debug_logs/`.

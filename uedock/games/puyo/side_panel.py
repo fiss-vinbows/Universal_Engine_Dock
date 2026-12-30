@@ -14,7 +14,7 @@ from ...ui.toggle_switch import ToggleSwitch
 from . import side_options
 from .engine.registry import BUILTIN_BOOK, Registry
 from .registry_dialogs import BookRegistryDialog
-from .side_options import CPU_USE_CHOICES, SideOptions
+from .side_options import SideOptions
 
 YAMANEKO_NAME = "YamaNEKO"
 # 開いている設定項目の画面(定跡の登録を変えた時に、ほかのサイドの一覧も作り直す)
@@ -47,19 +47,7 @@ class PuyoSidePanel(QtWidgets.QWidget):
         form.addLayout(row)
         self._fill_books(options.book)
 
-        # 思考エンジンの負荷。探索スレッド数は YamaNEKO だけ(起動時に思考時間を測って探索の幅を決めるので、減らすと幅が狭まる)
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(QtWidgets.QLabel("CPU の使用:"))
-        self.threads_combo = QtWidgets.QComboBox()
-        for text, key in CPU_USE_CHOICES:
-            self.threads_combo.addItem(text, key)
-        self.threads_combo.setToolTip("YamaNEKO の探索スレッド数。減らすと CPU の使用率が下がるが、探索の幅が狭まり手の質が少し落ちる。\n"
-                                      "「自動」は1つの時は全コア、1P・2P の両方の時は半分ずつ")
-        self.threads_combo.setCurrentIndex(max(0, self.threads_combo.findData(options.cpu_use)))
-        self.threads_combo.currentIndexChanged.connect(self._save)
-        row.addWidget(self.threads_combo, 1)
-        form.addLayout(row)
-
+        # 思考エンジンの負荷。探索スレッド数は選ばせず、いつも自動(1つの時は全コア、1P・2P の両方の時は半分ずつ)
         self.low_priority = ToggleSwitch("思考エンジンの優先度を下げる")
         self.low_priority.setToolTip("思考エンジンのプロセスの優先度を「通常以下」にします。使用率は下がりませんが、\n"
                                      "ゲームが CPU を必要とする時はゲームが先に動きます")
@@ -102,7 +90,6 @@ class PuyoSidePanel(QtWidgets.QWidget):
         return SideOptions(
             language=self._language,
             book=self.book_combo.currentData() or "",
-            cpu_use=self.threads_combo.currentData() or "auto",
             low_priority=self.low_priority.isChecked(),
             haipuyo=self.haipuyo.isChecked(),
             peek=self.peek.isChecked(),
@@ -119,7 +106,7 @@ class PuyoSidePanel(QtWidgets.QWidget):
         self._apply_engine()
 
     def _apply_engine(self) -> None:
-        for w in (self.haipuyo, self.peek, self.threads_combo):
+        for w in (self.haipuyo, self.peek):
             w.setEnabled(self._engine == YAMANEKO_NAME)  # YamaNEKO 以外では設定できなくする
 
     def _fill_books(self, selected: str) -> None:

@@ -116,9 +116,9 @@ class Base(unittest.TestCase):
 class SideOptionsTest(Base):
     def test_defaults_and_round_trip_per_side(self) -> None:
         self.assertEqual(side_options.load("1p"), SideOptions())
-        side_options.save("1p", SideOptions(language="en", book="GTR", cpu_use="half", haipuyo=True, gaze=False))
+        side_options.save("1p", SideOptions(language="en", book="GTR", low_priority=True, haipuyo=True, gaze=False))
         side_options.save("2p", SideOptions(peek=True))
-        self.assertEqual(side_options.load("1p"), SideOptions(language="en", book="GTR", cpu_use="half", haipuyo=True, gaze=False))
+        self.assertEqual(side_options.load("1p"), SideOptions(language="en", book="GTR", low_priority=True, haipuyo=True, gaze=False))
         self.assertEqual(side_options.load("2p"), SideOptions(peek=True))
         self.assertEqual(side_options.load("solo"), SideOptions())
 
@@ -131,14 +131,18 @@ class SideOptionsTest(Base):
         path.write_text("{", encoding="utf-8")
         self.assertEqual(side_options.load("1p"), SideOptions())
 
-    def test_search_threads(self) -> None:
-        with mock.patch.object(side_options.os, "cpu_count", return_value=16):
-            self.assertIsNone(SideOptions().search_threads(None))  # 自動・1つだけ: エンジンの既定(全コア)
-            self.assertEqual(SideOptions().search_threads(8), 8)  # 自動は両方の時の半分のまま
-            self.assertEqual(SideOptions(cpu_use="all").search_threads(8), 16)
-            self.assertEqual(SideOptions(cpu_use="half").search_threads(None), 8)
-            self.assertEqual(SideOptions(cpu_use="quarter").search_threads(8), 4)
-            self.assertEqual(SideOptions(cpu_use="two").search_threads(8), 2)
+    def test_search_threads_is_always_auto(self) -> None:
+        self.assertIsNone(SideOptions().search_threads(None))  # 1つだけ: エンジンの既定(全コア)
+        self.assertEqual(SideOptions().search_threads(8), 8)  # 両方の時: 渡された半分のまま
+
+    def test_saved_cpu_use_is_ignored(self) -> None:
+        # 前の版で「4分の1」などを選んで保存してあっても、自動で動き、ほかの設定は残る
+        path = side_options.options_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"1p": {"cpu_use": "quarter", "low_priority": true}}', encoding="utf-8")
+        options = side_options.load("1p")
+        self.assertEqual(options, SideOptions(low_priority=True))
+        self.assertEqual(options.search_threads(8), 8)
 
 
 class SidePanelTest(Base):
@@ -147,11 +151,10 @@ class SidePanelTest(Base):
         panel = PuyoSidePanel("1p")
         self.assertEqual([panel.book_combo.itemData(i) for i in range(panel.book_combo.count())], ["", BUILTIN_BOOK, "GTR定跡"])
         panel.book_combo.setCurrentIndex(panel.book_combo.findData("GTR定跡"))
-        panel.threads_combo.setCurrentIndex(panel.threads_combo.findData("quarter"))
         panel.low_priority.setChecked(True)
         panel.haipuyo.setChecked(True)
         panel.gaze.setChecked(False)
-        want = SideOptions(book="GTR定跡", cpu_use="quarter", low_priority=True, haipuyo=True, gaze=False)
+        want = SideOptions(book="GTR定跡", low_priority=True, haipuyo=True, gaze=False)
         self.assertEqual(side_options.load("1p"), want)
         self.assertEqual(side_options.load("2p"), SideOptions(), "ほかのサイドの設定まで変わった")
         # ゲーム種別を切り替えて戻すと画面は作り直される。その時に前の設定が出る
@@ -164,10 +167,10 @@ class SidePanelTest(Base):
 
     def test_yamaneko_only_options_are_disabled_otherwise(self) -> None:
         panel = PuyoSidePanel("1p")
-        for w in (panel.haipuyo, panel.peek, panel.threads_combo):
+        for w in (panel.haipuyo, panel.peek):
             self.assertTrue(w.isEnabled())
         panel.set_engine("ama")  # 共通のメイン画面が、思考エンジンが変わるたびに呼ぶ
-        for w in (panel.haipuyo, panel.peek, panel.threads_combo):
+        for w in (panel.haipuyo, panel.peek):
             self.assertFalse(w.isEnabled())
         self.assertTrue(panel.low_priority.isEnabled())  # 優先度はどのエンジンでも
         panel.set_engine("YamaNEKO")
@@ -187,15 +190,15 @@ class SidePanelTest(Base):
 
 class MakeClientTest(Base):
     def test_threads_priority_and_yamaneko_args(self) -> None:
-        with mock.patch.object(side_options.os, "cpu_count", return_value=16):
+        with mock.patch.object(session.os, "cpu_count", return_value=16):
             client = session.make_client(SideSetup("1p", YAMANEKO), SideOptions(), None)
             self.assertEqual(client.kw["exe_path"], YAMANEKO.exe)
             self.assertIsNone(client.kw["search_threads"])
             self.assertFalse(client.kw["low_priority"])
             self.assertIsNone(client.kw["extra_args"])  # どちらも無ければ None
             self.assertIsNone(client.kw["custom_args"])
-            client = session.make_client(SideSetup("1p", YAMANEKO), SideOptions(cpu_use="quarter", low_priority=True, peek=True), 8)
-            self.assertEqual((client.kw["search_threads"], client.kw["low_priority"]), (4, True))
+            client = session.make_client(SideSetup("1p", YAMANEKO), SideOptions(low_priority=True, peek=True), 8)
+            self.assertEqual((client.kw["search_threads"], client.kw["low_priority"]), (8, True))
             self.assertEqual(client.kw["extra_args"], PEEK_BRIDGE_ARGS)
             client = session.make_client(SideSetup("1p", YAMANEKO), SideOptions(haipuyo=True, peek=True), None)
             self.assertEqual(client.kw["extra_args"], HAIPUYO_BRIDGE_ARGS + PEEK_BRIDGE_ARGS)

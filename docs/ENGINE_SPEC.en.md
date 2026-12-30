@@ -63,7 +63,7 @@ While they use the files in the release, "(bundled)" is shown after the name.
 - **Remove** — press "Remove". A removed bundled engine is not added again at the next start
 
 The simulators also use the registered YamaNEKO and KasugAI.
-Settings only for YamaNEKO (reading the real piece sequence, CPU use and so on) and the opener choice only for KasugAI work
+Settings only for YamaNEKO (reading the real piece sequence and so on) and the opener choice only for KasugAI work
 when you keep the name and the executable's name starts the same way as the bundled one (`yamaneko`, `tetrisai-bot`).
 
 | | Tetris | Puyo |

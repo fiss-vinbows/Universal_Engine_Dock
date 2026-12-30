@@ -1,4 +1,4 @@
-"""ぷよのサイドごとの設定(パネルの表記・定跡・CPU の使用・配ぷよ読みなど)の保存。
+"""ぷよのサイドごとの設定(パネルの表記・定跡・優先度・配ぷよ読みなど)の保存。
 
 設定項目の画面(side_panel.py)が変わるたびに
 config/puyo_sides.json へ保存し、支援モードを始める時(session.py)に読む。画面と支援モードが直接つながらないので、
@@ -8,14 +8,10 @@ config/puyo_sides.json へ保存し、支援モードを始める時(session.py)
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from ...paths import config_dir
-
-# CPU の使用(YamaNEKO の探索スレッド数)の選択肢
-CPU_USE_CHOICES = [("自動", "auto"), ("全コア", "all"), ("半分", "half"), ("4分の1", "quarter"), ("2スレッド", "two")]
 
 
 def options_path() -> Path:
@@ -26,7 +22,6 @@ def options_path() -> Path:
 class SideOptions:
     language: str = "ja"  # 情報パネルの表記("ja" / "en" / 言語プラグインのキー)
     book: str = ""  # 使う定跡の名前(使わないなら "")
-    cpu_use: str = "auto"  # CPU_USE_CHOICES のキー
     low_priority: bool = False  # 思考エンジンの優先度を下げる
     haipuyo: bool = False  # 配ぷよ読み(YamaNEKO だけ)
     peek: bool = False  # 相手のツモを覗く(YamaNEKO だけ)
@@ -34,16 +29,11 @@ class SideOptions:
     gaze: bool = True
 
     def search_threads(self, auto: int | None) -> int | None:
-        """YamaNEKO に渡す探索スレッド数(auto は「自動」の時の値。None ならエンジンの既定 = 全コア)。"""
-        cores = os.cpu_count() or 2
-        if self.cpu_use == "all":
-            return cores
-        if self.cpu_use == "half":
-            return max(1, cores // 2)
-        if self.cpu_use == "quarter":
-            return max(1, cores // 4)
-        if self.cpu_use == "two":
-            return 2
+        """YamaNEKO に渡す探索スレッド数。いつも自動の値(auto)のまま(None ならエンジンの既定 = 全コア)。
+
+        以前は「CPU の使用」で減らせたが、減らすと思考が次の組ぷよに間に合わず手が遅くなるため、選択をなくした
+        (両側とも YamaNEKO の実機で、遅れた手が 12スレッド 4〜11%・6スレッド 39%)。
+        保存してある古い値(cpu_use)は読まない。公開済みの全自動プラグインが呼ぶので、この関数は残す。"""
         return auto
 
 

@@ -1999,6 +1999,3 @@ class TickStats:
 
 def _indent(text: str) -> str:
     return "\n".join("               " + line for line in text.splitlines())
-
-
-# メイン画面の「CPU の使用」(YamaNEKO の探索スレッド数)の選択肢 (表示, キー)。「自動」は今までどおり
