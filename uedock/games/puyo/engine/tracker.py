@@ -92,7 +92,8 @@ NEXT_RESYNC_FRAMES = 8
 # 再現した連鎖の段がまだ残っている間は、ネクネクだけの変化(同じ組ぷよが続く時の出現の証拠)がこの秒数続くまで出現にしない。
 # 2026-12-19: 6連鎖の2段目の後にネクネクの (紫, 赤) を一瞬 (紫, 黄) と読み、連鎖を 2連鎖 360点で区切った
 SAME_PAIR_IN_CHAIN_SECONDS = 0.5
-# 相手の連鎖は、読めないぷよが出現マスにあるかもしれない間と、消える組が見えている間は、次の組ぷよが出るか、この秒数動かなくなるまで終わりにしない
+# 相手の連鎖は、読めないぷよが出現マスにあるかもしれない間と、消える組が見えている間と、連鎖後の予想より少なく見える間は、
+# 次の組ぷよが出るか、この秒数動かなくなるまで終わりにしない
 RIVAL_CHAIN_QUIET_SECONDS = 4.0
 # ゲームの点数が再現の点数に届いていない間は、点数も盤面もこの秒数動かなくなるまで連鎖を終わりにしない
 # (2026-12-27: 1段を2段と数えた・盤面が一瞬空に読めた時に、最後の段の前で終わりにした。その時の点数の間隔は最大 1.5秒)
@@ -1468,12 +1469,14 @@ class PlayerTracker:
             return
         if (
             self.rival and self.chain_active and not self._spawned_in_chain
-            and (settled[2][SPAWN_COL] != EMPTY or has_poppable_group(settled))
+            and (settled[2][SPAWN_COL] != EMPTY or has_poppable_group(settled) or self._fewer_than_chain_result(settled))
             and snap.t - max(self._chain_last_change_t, self._chain_scored_t) < RIVAL_CHAIN_QUIET_SECONDS
         ):
             # 3列目の13段目から出現マス(12段目)に落ちたぷよは読めない。止まって見えても、まだ続くかもしれない。
             # 消える組が見えている時も、下の2秒では足りないことがある(2026-12-25: 両側の大連鎖が重なった時、段の間が3秒あいて
-            # 9連鎖が3つに分かれた)。どちらでもなければ待たない(2026-12-30: いつも待つと、連鎖の後におじゃまが
+            # 9連鎖が3つに分かれた)。再現した連鎖後の盤面より色ぷよが少なく見える時は、演出などで一部が読めていない
+            # (2026-12-30: 20個残るはずが11個に見えて終わりとみなし、5連鎖が分かれた)。どれでもなければ待たない
+            # (2026-12-30: いつも待つと、連鎖の後におじゃまが
             # 降る時に終わりに気づくのが 1.5秒遅れ、連鎖前の相手の盤面で提案を出した)
             return
         self.last_poppable = has_poppable_group(settled)
@@ -1510,6 +1513,11 @@ class PlayerTracker:
 
         # 観測が安定した: 確定盤面として取り込む
         self._take_in(snap, settled, events, "stable")
+
+    def _fewer_than_chain_result(self, settled: list[list[str]]) -> bool:
+        """色ぷよが、再現した連鎖後の盤面より少なく見える(空の盤面は負けか全消しなので除く)。"""
+        exp = self.chain_expected
+        return exp is not None and 0 < count_puyos(settled) and count_colored(settled[1:]) < count_colored(exp.final[1:])
 
     def _garbage_only_loss(self, snap: Snapshot, cells: list[list[str]], events: list[TrackerEvent]) -> bool:
         """確定盤面から空に変わったマス(13段目・出現位置を除く)がおじゃまだけで、連鎖の始まりとみなさない時 True。

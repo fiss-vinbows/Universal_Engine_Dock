@@ -70,13 +70,28 @@ class ChainKeptTest(unittest.TestCase):
 
     def test_a_rival_chain_goes_on_while_a_group_is_seen(self) -> None:
         """消える組が見えていれば、3列目が低くても、段の間が3秒あいても続きとして数える。"""
-        full, mid = grid(["RRRRBY", "BBBYGY", "...B.."]), grid(["BBBBGY"])
+        full, mid = grid(["BRRRGY", ".BBR..", "...B.."]), grid(["BBBBGY"])
         fd = self._rival(full)
         fd.feed(full, (G, B), (Y, Y), frames=10)
+        fd.feed(mid, (G, B), (Y, Y), frames=5)
+        self.assertIn("chain_start", fd.kinds())
+        fd.tracker.chain_expected = None  # 再現が無い時(あれば、連鎖後の盤面との比べ方でも待つ)
         fd.feed(mid, (G, B), (Y, Y), seconds=3.0)
         self.assertNotIn("chain_end", fd.kinds())
-        fd.feed(grid(["....GY"]), (G, B), (Y, Y), seconds=0.6)
+        fd.feed(simulate_chain(full).final, (G, B), (Y, Y), seconds=0.6)
         self.assertEqual([fd.kinds().count(k) for k in ("chain_start", "chain_end")], [1, 1])
+
+    def test_a_rival_chain_goes_on_while_puyos_are_missing(self) -> None:
+        """2026-12-30 の記録: 連鎖後は20個のはずが、途中で11個に見えて終わりとみなし、5連鎖が分かれた。"""
+        full = grid(["RRRRBY", "GYBYBY"])
+        final = simulate_chain(full).final
+        fd = self._rival(full)
+        fd.feed(full, (G, B), (Y, Y), frames=10)
+        fd.feed(grid(["GYB..."]), (G, B), (Y, Y), seconds=1.0)
+        self.assertNotIn("chain_end", fd.kinds())
+        fd.feed(final, (G, B), (Y, Y), seconds=0.6)
+        self.assertEqual([fd.kinds().count(k) for k in ("chain_start", "chain_end")], [1, 1])
+        self.assertEqual(count_puyos(fd.tracker.settled), count_puyos(final))
 
     def test_a_rival_chain_ends_at_once_when_nothing_can_hide(self) -> None:
         """3列目が低ければ読めないぷよは無いので、次の組ぷよを待たずに終わりにする。"""
