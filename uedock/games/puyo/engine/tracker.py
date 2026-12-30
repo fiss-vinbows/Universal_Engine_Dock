@@ -92,6 +92,11 @@ NEXT_RESYNC_FRAMES = 8
 # 再現した連鎖の段がまだ残っている間は、ネクネクだけの変化(同じ組ぷよが続く時の出現の証拠)がこの秒数続くまで出現にしない。
 # 2026-12-19: 6連鎖の2段目の後にネクネクの (紫, 赤) を一瞬 (紫, 黄) と読み、連鎖を 2連鎖 360点で区切った
 SAME_PAIR_IN_CHAIN_SECONDS = 0.5
+# ゲームの点数が再現の点数に届いていない間は、点数も盤面もこの秒数動かなくなるまで連鎖を終わりにしない
+# (2026-12-27: 1段を2段と数えた・盤面が一瞬空に読めた時に、最後の段の前で終わりにした。その時の点数の間隔は最大 1.5秒)
+CHAIN_SCORE_WAIT_SECONDS = 2.0
+# 連鎖の1段にかかる最短の時間(秒)。再現した段数×この時間がたつまでは、連鎖は終わらない
+CHAIN_STEP_MIN_SECONDS = 0.6
 # 点滅から作り直した盤面と、確定盤面に置いた手を足した盤面の個数の差が、これ以下なら読み落とし・読み足しとみなす
 FLASH_MAX_MISREAD = 4
 # 予告おじゃまはこの秒数同じ値が続いたら採用する(落下中のおじゃまが帯を横切る誤検出を除く)
@@ -479,6 +484,8 @@ class PlayerTracker:
     # 進行中の連鎖で2フレーム続けて見えた盤面(古い順・同じものは1回)。落ちてきた13段目のぷよから連鎖全体を逆算する(refine_chain)
     chain_seen: list[list[list[str]]] = field(default_factory=list)
     _chain_seen_prev: list[list[str]] | None = None
+    _chain_total: tuple[int, float] | None = None  # 進行中の連鎖で、点数表示から数えた (ここまでの点数, 読んだ時刻)
+    _chain_first: tuple[ChainResult, list[list[str]]] | None = None  # 逆算で置き換える前の、最初の再現と発火直前盤面
     _refined_with: tuple[int, int] = (0, 0)  # 最後に逆算した時の (見えた盤面の数, 読んだ合計の数)
     chain_started_t: float = 0.0  # 連鎖の開始を検出した時刻(相手の連鎖の残り時間の見積もり用)
     chain_score: int = 0  # 直前に終わった連鎖の点数(再現できた時。できなければ 0)
@@ -827,6 +834,20 @@ class PlayerTracker:
         self.chain_seen = []
         self._chain_seen_prev = None
         self._refined_with = (0, 0)
+        self._chain_first = None
+        self._chain_total = None
+
+    def note_chain_total(self, total: int, t: float) -> None:
+        """点数表示で連鎖の点数が増えた。total は連鎖の始まりからここまでの点数。"""
+        if self.chain_active:
+            self._chain_total = (total, t)
+
+    def _score_not_reached(self, t: float) -> bool:
+        """ゲームの点数が再現の点数にまだ届いていない(連鎖が続いている)か。点数を読めない連鎖・次の組ぷよが出た後は False。"""
+        if self._chain_total is None or self.chain_expected is None or not self.chain_active or self._spawned_in_chain:
+            return False
+        total, read_t = self._chain_total
+        return total < self.chain_expected.score and t - max(read_t, self._chain_last_change_t) < CHAIN_SCORE_WAIT_SECONDS
 
     def _note_chain_board(self, observed: list[list[str]]) -> None:
         """連鎖中に見えた盤面を覚える。落ちている途中・消えかけの1フレームだけの読みは入れない。"""
@@ -848,10 +869,17 @@ class PlayerTracker:
         if self.chain_expected is not None and self.chain_before is not None:
             found = infer_chain(self.chain_before, self.chain_seen, totals)
             if found is not None:
+                if self._chain_first is None:
+                    self._chain_first = (self.chain_expected, self.chain_before)
                 self.chain_expected, self.chain_before = found
                 return True
             if totals_fit(self.chain_expected.step_totals, totals):
                 return False
+            # 読み違えた盤面で置き換えてしまい、点数と合わなくなった。最初の再現が合うなら戻す
+            if self._chain_first is not None and totals_fit(self._chain_first[0].step_totals, totals):
+                self.chain_expected, self.chain_before = self._chain_first
+                self._chain_first = None
+                return True
         resumed = resume_chain(self.chain_seen, totals)
         if resumed is None:
             return False
@@ -888,6 +916,15 @@ class PlayerTracker:
         return None if any(p is None for p in hist) else hist
 
     # ---- ネクスト → 手番の切り替わり ----
+
+    def _too_early_in_chain(self, t: float) -> bool:
+        """再現した連鎖が、まだ終わっているはずのない時刻か。"""
+        exp = self.chain_expected
+        if not self.chain_active or exp is None:
+            return False
+        # 点滅を見逃した連鎖は、1段目が終わる頃に気づく
+        steps = exp.steps - (self.chain_before_source != "flash_frame")
+        return t - self.chain_started_t < CHAIN_STEP_MIN_SECONDS * steps
 
     def _is_clean_swap(self, snap: Snapshot) -> bool:
         """ネクスト枠の入れ替わりとして筋の通った読み(新しいネクスト = 以前のネクネク)か。そうなら1回の読みで受け入れる。
@@ -956,6 +993,8 @@ class PlayerTracker:
             # 本物の入れ替わりでは「新しいネクスト = 以前のネクネク」になるはず。
             # そうでなければ認識のちらつき(実機で spawn が3連発した)の可能性が高いので、
             # しばらく続いた場合だけ受け入れる
+            if self._too_early_in_chain(snap.t) and snap.t - (self._next_candidate_t or snap.t) < SAME_PAIR_IN_CHAIN_SECONDS:
+                return  # 連鎖の光が枠に重なった読み違いかもしれないので、続くのを待つ
             if n1 != self.next2:
                 self._next_mismatch_frames += 1
                 if self._next_mismatch_frames < NEXT_RESYNC_FRAMES:
@@ -1015,7 +1054,8 @@ class PlayerTracker:
             events.append(TrackerEvent("spawn", snap.t, f"turn={self.turn} current={self.current_pair} next={self.next1} nextnext={self.next2} (same-pair){covered_note}"))
         else:
             self._next_mismatch_frames = 0
-            if n2 != self.next2:
+            # 連鎖中に「次の次」だけが変わることはない(光が重なった読み違い)
+            if n2 != self.next2 and (not self.chain_active or self.next2 is None):
                 self.next2 = n2
 
     def _current_pair_placed(self, snap: Snapshot) -> bool:
@@ -1417,6 +1457,8 @@ class PlayerTracker:
                 return
             self.last_garbage_wait = why
         if since < SETTLE_SECONDS:
+            return
+        if self._score_not_reached(snap.t):
             return
         self.last_poppable = has_poppable_group(settled)
         # 連鎖中に次の組ぷよが出た(連鎖は終わっているはず)なら、盤面が SPAWNED_CHAIN_QUIET_SECONDS 変わらなければ待たない

@@ -58,6 +58,7 @@ from .vision.banner_detector import AllClearBannerDetector  # noqa: E402
 from .vision.board_reader import cells_to_text, read_board, read_next  # noqa: E402
 from .vision.color_mapper import ColorMapper  # noqa: E402
 from .engine.chain_infer import totals_fit  # noqa: E402
+from .engine.chain_sim import ChainResult  # noqa: E402
 from .chain_score import ChainCount, ChainScoreCounter  # noqa: E402
 from .vision.score_reader import ScoreReader  # noqa: E402
 
@@ -391,6 +392,8 @@ class AssistWorker(QtCore.QThread):
         self._self_fire: tuple[int, int, bool] | None = None
         self._self_fire_end = 0.0
         self._self_fire_first: tuple[int, int, bool] | None = None
+        # 逆算で点数が下がったが、ゲームの点数とまだ合っているのでパネルに出し続けている再現(_refine_chain)
+        self._kept_replay: dict[str, ChainResult | None] = {"self": None, "enemy": None}
         # ゲームの点数表示(盤面の下)。見本が無ければ読まない(_update_score)。盤面ごとに連鎖の点数を数える
         self._score_reader: ScoreReader | None = ScoreReader.load(config_dir() / SCORE_DIGITS_NAME)
         self._score_tick = 0
@@ -534,6 +537,7 @@ class AssistWorker(QtCore.QThread):
         self._enemy_fire_end = 0.0
         self._self_fire = None
         self._self_fire_end = 0.0
+        self._kept_replay = {"self": None, "enemy": None}
         self._think_submitted = 0.0
         self.trackers = {"self": PlayerTracker(), "enemy": PlayerTracker()}
         self.mapper = ColorMapper()
@@ -1053,6 +1057,7 @@ class AssistWorker(QtCore.QThread):
 。2手先の提案は残しておき、次の組ぷよが出た spawn で
         _on_self_spawn が色の一致を見て差し替える。"""
         me = self.trackers["self"]
+        self._kept_replay["self"] = None
         pending = self._scores["self"].chain
         # 終わりを見た連鎖の続き(次の組ぷよがまだ出ていない)。出た後なら新しい連鎖(ChainScoreCounter.open も続きにしない)
         resumed = pending is not None and pending.ended_at is not None and pending.close_at is None
@@ -1117,6 +1122,8 @@ class AssistWorker(QtCore.QThread):
                 self._log(f"[{t:7.2f}s] {label}: {cs.steps}段目 {a}×{b}")
             elif event == "total" and cs is not None:
                 self._log(f"[{t:7.2f}s] {label}: 合計 {reading.total:,}(連鎖の点数 ここまで {cs.actual:,}点・{cs.steps}段)")
+                if who == "self":
+                    self.trackers[who].note_chain_total(cs.actual, t)
                 self._refine_chain(who)  # 先に逆算する(決まれば「ここまで」の点数に切り替えない)
                 self._show_chain_score(who, cs, final=False)
 
@@ -1167,7 +1174,9 @@ class AssistWorker(QtCore.QThread):
         return len(cs.totals) >= 2 and not any(totals_fit(exp.step_totals, [t]) for t in cs.totals[-2:])
 
     def _refine_chain(self, who: str) -> None:
-        """連鎖中に見えた盤面とゲームの点数から連鎖全体を逆算し、決まったら最後までの連鎖数・点数を出す。"""
+        """連鎖中に見えた盤面とゲームの点数から連鎖全体を逆算し、決まったら最後までの連鎖数・点数を出す。
+        出している再現がゲームの点数と合っている間は、値を下げない(2026-12-26: 正しい 8連鎖 23,440点を、途中で
+        1連鎖 100点と出してから戻した)。追跡の再現は置き換わっているので、合わなくなったらそれを出す。"""
         tr = self.trackers[who]
         cs = self._scores[who].chain
         fire = self._self_fire if who == "self" else self._enemy_fire
@@ -1175,9 +1184,22 @@ class AssistWorker(QtCore.QThread):
             return
         if cs is not None and (cs.resumed or cs.replay is not None):
             return  # 途中で区切られた連鎖の続き・終わりを見た連鎖の値は、連鎖全体の値を別に持っている
-        if not tr.refine_chain(list(cs.totals) if cs is not None else []):
-            return
+        totals = list(cs.totals) if cs is not None else []
+        shown = self._kept_replay[who] or tr.chain_expected
+        changed = tr.refine_chain(totals)
         exp = tr.chain_expected
+        if exp is None or not (changed or self._kept_replay[who] is not None):
+            return
+        keep = (shown is not None and exp.score < shown.score == fire[1] and not (cs is not None and cs.live)
+                and totals_fit(shown.step_totals, totals))
+        self._kept_replay[who] = shown if keep else None
+        if keep:
+            if changed:
+                self._log(f"[{self._now or 0.0:7.2f}s] {who:5s} 逆算は {exp.steps}連鎖 {exp.score:,}点"
+                          f"(表示は点数と合っている {fire[0]}連鎖 {fire[1]:,}点のまま)")
+            return
+        if not changed and not totals_fit(exp.step_totals, totals):
+            return  # 逆算の答えもゲームの点数と合わない。「ここまで」の点数への切り替え(_replay_missed)に任せる
         self._log(f"[{self._now or 0.0:7.2f}s] {who:5s} 連鎖を逆算: {fire[0]}連鎖 {fire[1]:,}点 → {exp.steps}連鎖 {exp.score:,}点"
                   f"(見えた盤面 {len(tr.chain_seen)}枚・点数 {len(cs.totals) if cs is not None else 0}段)")
         if cs is not None:
@@ -1287,6 +1309,7 @@ class AssistWorker(QtCore.QThread):
         連鎖中に届く思考の相手の解析は撃つ前の盤面のもので、先の手で撃てる最大(撃っている連鎖とは別)を出してしまう
 。連鎖が終わった後の思考が届いたら解析に戻す(_emit_move)"""
         if kind == "chain_start":
+            self._kept_replay["enemy"] = None
             pending = self._scores["enemy"].chain
             # 終わりを見た連鎖の続き(次の組ぷよがまだ出ていない)。自分の盤面と同じく、続きの段だけの再現に戻さない
             resumed = (self.enemy_score and pending is not None and pending.ended_at is not None

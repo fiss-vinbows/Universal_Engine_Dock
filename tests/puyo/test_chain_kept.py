@@ -1,0 +1,124 @@
+"""連鎖の途中の読み違いで、連鎖が分かれたり点数が変わったりしないかのテスト。"""
+
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace as NS
+
+from PySide6 import QtWidgets
+
+from tests.puyo.test_tracker import FPS, B, G, P, R, Y, Feeder, grid
+from uedock.games.puyo.engine.chain_sim import simulate_chain
+from uedock.games.puyo.engine.tracker import CHAIN_SCORE_WAIT_SECONDS, PlayerTracker, Snapshot
+from uedock.games.puyo.worker import AssistWorker, ChainCount
+
+
+class ChainKeptTest(unittest.TestCase):
+    def test_a_wrong_replacement_is_undone_by_the_score(self) -> None:
+        """2026-12-29 の記録: 正しい 5連鎖 7,460点を、途中で 4連鎖・3連鎖に置き換えて戻らなかった。"""
+        right, wrong = grid(["RRRRRY"]), grid(["RRRRYY"])  # 100点と 40点
+        tr = PlayerTracker()
+        tr.chain_active, tr.chain_before, tr.chain_expected = True, wrong, simulate_chain(wrong)
+        tr._chain_first = (simulate_chain(right), right)
+        self.assertTrue(tr.refine_chain([100]))
+        self.assertEqual((tr.chain_expected.score, tr.chain_before), (100, right))
+
+    def test_a_misread_slot_does_not_cut_a_chain(self) -> None:
+        board = grid(["RRRRPY"])
+        rp, yp, yy = (R, P), (Y, P), (Y, Y)
+        for next1, next2, wrong, after in (
+            (rp, yp, (yp, yp), (yp, yy)),  # 「次」を読み違えた
+            (yp, rp, (yp, yp), (rp, yy)),  # 「次の次」を読み違えて、次と同じ組に見えた
+        ):
+            with self.subTest(wrong=wrong, next1=next1):
+                tr = PlayerTracker()
+                tr.turn, tr.current_pair, tr.next1, tr.next2 = 92, (Y, P), next1, next2
+                tr.chain_active, tr.chain_started_t, tr.chain_before_source = True, 1.0, "flash_frame"
+                tr.chain_expected = simulate_chain(board)
+                spawns = []
+                for i in range(45):
+                    a, b = wrong if 1 <= i < 10 else after if i >= 30 else (next1, next2)
+                    events = []
+                    tr._update_next(Snapshot(1.0 + i / FPS, board, a, b, 0), events)
+                    spawns += [i for e in events if e.kind == "spawn"]
+                self.assertEqual(spawns, [30])
+                self.assertEqual((tr.turn, tr.next1, tr.next2), (93, *after))
+
+    def _split_board(self) -> Feeder:
+        """2連鎖の1段目が消えた後、盤面を一瞬空に読んだところまで流す(2026-12-27 の記録と同じ形)。"""
+        full = grid(["RRRRBY", "YYYBGP"])
+        self.assertEqual(simulate_chain(full).score, 40)
+        fd = Feeder()
+        fd.begin(full, (R, Y), (G, B), (Y, Y))
+        fd.tracker.settling = True
+        fd.tracker._await_spawn_after_chain = True
+        fd.feed(grid([]), (G, B), (Y, Y), frames=5)
+        fd.tracker.chain_expected = NS(score=360, steps=2, final=grid([]), step_totals=(40, 360))
+        self.assertTrue(fd.tracker.chain_active)
+        return fd
+
+    def test_a_chain_goes_on_until_the_score_reaches_the_replay(self) -> None:
+        fd = self._split_board()
+        fd.tracker.note_chain_total(40, fd.t)
+        fd.feed(grid([]), (G, B), (Y, Y), seconds=1.5)
+        self.assertTrue(fd.tracker.chain_active, "点数がまだ届いていないのに終わりにした")
+        fd.tracker.note_chain_total(360, fd.t)
+        fd.feed(grid([]), (G, B), (Y, Y), frames=2)
+        self.assertFalse(fd.tracker.chain_active, "点数が届いたのに終わりにしない")
+
+    def test_a_chain_ends_when_the_score_stops(self) -> None:
+        """再現の点数が高すぎた時も、点数が動かなくなれば終わる。点数を読めない時は今までどおり待たない。"""
+        fd = self._split_board()
+        fd.tracker.note_chain_total(40, fd.t)
+        fd.feed(grid([]), (G, B), (Y, Y), seconds=CHAIN_SCORE_WAIT_SECONDS + 0.1)
+        self.assertFalse(fd.tracker.chain_active)
+        fd = self._split_board()
+        fd.feed(grid([]), (G, B), (Y, Y), seconds=0.6)
+        self.assertFalse(fd.tracker.chain_active)
+
+
+class ShownReplayTest(unittest.TestCase):
+    """逆算で点数が下がっても、出している値がゲームの点数と合っている間はパネルの値を変えない(worker.py の _refine_chain)。"""
+
+    def setUp(self) -> None:
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        self.worker = AssistWorker(calibration=None, client=None, debug_log_path=None)  # type: ignore[arg-type]
+        self.worker._log = lambda text: None
+        self.tr = self.worker.trackers["self"]
+        self.high = NS(steps=8, score=23_440, step_totals=(100, 420, 1_060, 23_440))
+        self.low = NS(steps=1, score=100, step_totals=(100,))
+        self.tr.chain_active, self.tr.chain_expected = True, self.high
+        self.worker._self_fire = (8, 23_440, True)
+        self.count = ChainCount(base=0, now=0, why="")
+        self.worker._scores["self"].chain = self.count
+
+    def _refine(self, answer, totals: list[int]) -> tuple[int, int, bool]:
+        """逆算の答えが answer(None なら変わらない)だった時に、パネルに出る値。"""
+        def refine(_totals: list[int]) -> bool:
+            if answer is not None:
+                self.tr.chain_expected = answer
+            return answer is not None
+
+        self.tr.refine_chain = refine
+        self.count.totals = totals
+        self.worker._refine_chain("self")
+        return self.worker._self_fire
+
+    def test_a_lower_answer_is_not_shown_while_the_score_fits(self) -> None:
+        self.assertEqual(self._refine(self.low, []), (8, 23_440, True))
+        self.assertEqual(self._refine(None, [100]), (8, 23_440, True))
+        self.assertEqual(self._refine(self.high, [100, 420]), (8, 23_440, True))
+        self.assertIsNone(self.worker._kept_replay["self"])
+
+    def test_the_lower_answer_is_shown_when_the_score_denies_the_old_one(self) -> None:
+        low = NS(steps=2, score=360, step_totals=(40, 360))
+        self.assertEqual(self._refine(low, []), (8, 23_440, True))
+        self.assertEqual(self._refine(None, [40]), (2, 360, True))
+
+    def test_a_higher_answer_is_shown_at_once(self) -> None:
+        higher = NS(steps=9, score=30_000, step_totals=(100, 420, 30_000))
+        self.assertEqual(self._refine(higher, [100]), (9, 30_000, True))
+
+
+if __name__ == "__main__":
+    unittest.main()
