@@ -5,7 +5,8 @@
 
 - 操作は7つ(ACTIONS)。ぷよとテトリスで同じ割り当てを使う(ゲームごとに分けない)
 - 側(1P・2P)ごとに、送る先(キーボードか仮想コントローラーか)と {操作: キーかボタンの名前} を持つ。
-  今は 1P = キーボード、2P = 仮想コントローラーで固定(画面では選べない)。ファイルには送る先も書く
+  1P はキーボードで固定。2P は画面で選べる(初期値は仮想コントローラー)。ゲームはキーボードを1人にしか割り当てないので、
+  2P をキーボードにするのは、1P を人がコントローラーで操作する時
 - キーボードのキーはスキャンコードで送る前提で、名前 → (スキャンコード, 拡張キーか) の表を持つ(KEYBOARD_KEYS)
 - 仮想コントローラーのボタンは START・BACK を選べない(ゲームのポーズ・メニューのボタン。操作に割り当てると操作のたびにポーズが開く)
 - 設定は config/game_keys.json。無い・壊れている・知らない名前の項目は初期値で補う
@@ -45,7 +46,9 @@ DEVICE_KEYBOARD = "keyboard"
 DEVICE_PAD = "pad"
 DEVICES: tuple[str, ...] = (DEVICE_KEYBOARD, DEVICE_PAD)
 DEVICE_TEXT: dict[str, str] = {DEVICE_KEYBOARD: "キーボード", DEVICE_PAD: "仮想コントローラー"}
-# 側ごとの送る先(今は固定。1P はキーボード、2P は仮想コントローラー)
+# 画面で送る先を選べる側(1P はキーボードで固定)
+DEVICE_CHOICE_SIDES: tuple[str, ...] = ("2p",)
+# 側ごとの送る先の初期値
 DEFAULT_DEVICES: dict[str, str] = {"1p": DEVICE_KEYBOARD, "2p": DEVICE_PAD}
 
 # キーボードのキーの名前 → (スキャンコード(セット1), 拡張キー(E0)か)
@@ -148,6 +151,16 @@ class GameKeys:
         defaults = DEFAULT_KEYS[self.device(side)]
         current = self.mapping.get(side, {})
         return {action: current.get(action, defaults[action]) for action in ACTIONS}
+
+    def set_device(self, side: str, device: str) -> None:
+        """その側の送る先を変える。キーの名前は送る先ごとに違うので、割り当ては新しい送る先の初期値になる。"""
+        _check_side(side)
+        if device not in DEVICES:
+            raise ValueError(f"知らない送る先: {device}")
+        if device == self.device(side):
+            return
+        self.devices[side] = device
+        self.mapping[side] = dict(DEFAULT_KEYS[device])
 
     def set_key(self, side: str, action: str, name: str) -> None:
         """その側の操作にキー・ボタンを割り当てる。選べない名前なら ValueError。"""

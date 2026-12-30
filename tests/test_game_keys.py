@@ -94,7 +94,7 @@ class SaveLoadTest(unittest.TestCase):
         self.assertEqual(two["rotate_cw"], "X")
 
     def test_device_is_kept_in_the_file(self) -> None:
-        # 今は画面で選べないが、1P を仮想コントローラーにしたファイルも読める(将来のための形)
+        # 1P は画面で選べないが、1P を仮想コントローラーにしたファイルも読める(将来のための形)
         path = gk.settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"1p": {"device": "pad", "keys": {"hold": "RB", "move_left": "Left"}}}), encoding="utf-8")
@@ -153,6 +153,43 @@ class DialogTest(unittest.TestCase):
         dialog.accept()  # 重なりがあっても保存する
         self.assertEqual(gk.load().keys("1p")["hold"], "Z")
 
+    def _choose_device(self, dialog, device: str) -> None:  # noqa: ANN001
+        combo = dialog.device_combos["2p"]
+        combo.setCurrentIndex(combo.findData(device))
+        combo.activated.emit(combo.currentIndex())
+
+    def test_2p_can_use_the_keyboard(self) -> None:
+        from uedock.ui.game_keys_dialog import GameKeysDialog
+
+        dialog = GameKeysDialog()
+        self.assertEqual(list(dialog.device_combos), ["2p"])  # 1P は固定
+        self.assertTrue(dialog.keyboard_2p_note.isHidden())
+        self._choose(dialog, "2p", "hold", "RB")
+
+        self._choose_device(dialog, "keyboard")
+        hold = dialog.combos[("2p", "hold")]
+        self.assertEqual(hold.currentData(), "C")
+        self.assertEqual(hold.count(), len(gk.KEYBOARD_KEYS))
+        self.assertFalse(dialog.keyboard_2p_note.isHidden())
+        self.assertTrue(dialog.changed())
+        self._choose(dialog, "2p", "hold", "Shift")
+
+        self._choose_device(dialog, "pad")  # 戻すと、前の割り当てに戻る
+        self.assertEqual(hold.currentData(), "RB")
+        self._choose_device(dialog, "keyboard")
+        self.assertEqual(hold.currentData(), "Shift")
+
+        dialog.accept()
+        self.assertEqual(gk.load().device("2p"), "keyboard")
+        self.assertEqual(gk.load().keys("2p")["hold"], "Shift")
+        self.assertEqual(gk.load().keys("2p")["move_left"], "Left")
+        again = GameKeysDialog()  # 開き直しても、保存した送る先とキーが出る
+        self.assertEqual(again.device_combos["2p"].currentData(), "keyboard")
+        self.assertEqual(again.combos[("2p", "hold")].currentData(), "Shift")
+        again._reset()  # 送る先はそのまま、キーだけ初期値
+        self.assertEqual(again.device_combos["2p"].currentData(), "keyboard")
+        self.assertEqual(again.combos[("2p", "hold")].currentData(), "C")
+
     def test_discard_keeps_file(self) -> None:
         from uedock.ui.game_keys_dialog import GameKeysDialog
 
@@ -179,6 +216,9 @@ class DialogTest(unittest.TestCase):
         lang = load_english().languages["en"]
         i18n.set_language("en", lang.catalog, lang.word_break)
         self.assertEqual(i18n.tr("ゲームのキー設定…"), "Game key settings…")
+        from uedock.ui.game_keys_dialog import KEYBOARD_2P_NOTE
+
+        self.assertTrue(i18n.tr(KEYBOARD_2P_NOTE).startswith("Set 2P to Keyboard"))
         self.assertEqual(i18n.tr("下(ぷよ: 設置 / テトリス: ソフトドロップ)"), "Down (Puyo: place / Tetris: soft drop)")
         keys = gk.GameKeys()
         keys.set_key("1p", "hold", "Z")

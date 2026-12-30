@@ -69,6 +69,7 @@ ENTRIES: dict[str, str] = {
     'プラグインがゲームへ操作を送る時に押すキー・ボタンを、ゲーム側のキー設定に合わせます': "Match the keys and buttons that plugins press to send moves to the game with the game's own key settings",
     'プラグイン(全自動プラグインなど)がゲームへ操作を送る時に押すキー・ボタンです。ゲーム側のキー設定と同じにしてください(違うと操作が届きません)。ゲーム側のキー設定を変えていなければ、初期値のままで合っています。': "These are the keys and buttons that plugins (such as the full-auto plugin) press to send moves to the game. Set them the same as the game's own key settings (otherwise the moves do not reach the game). If you have not changed the game's key settings, the defaults are correct.",
     '人が手で 2P を操作するための「キーボードからの中継」(「仮想コントローラー…」の画面)とは別の設定です。': 'This is separate from "Relay from keyboard" (in the "Virtual controller…" window), which lets a person control 2P by hand.',
+    '2P をキーボードにするのは、1P を人がコントローラーで操作する時です。ゲームの操作方法の選択でも、2P をキーボードにしてください。ゲームはキーボードを1人にしか割り当てないので、1P もプラグインが操作する時は、2P を仮想コントローラーにしてください。プラグインが 2P のキーボードに対応している必要があります。': "Set 2P to Keyboard when a person plays 1P with a controller. In the game's control selection, set 2P to the keyboard as well. The game assigns the keyboard to only one player, so when a plugin also plays 1P, set 2P to the virtual controller. The plugin must support the keyboard for 2P.",
     '操作': 'Action',
     'キーボード': 'Keyboard',
     '仮想コントローラー': 'Virtual controller',
