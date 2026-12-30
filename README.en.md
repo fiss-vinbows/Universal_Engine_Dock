@@ -98,6 +98,7 @@ Once you have checked it, right-click the zip **before extracting** → "Propert
 The files inside are then no longer treated as files from the internet, and warnings become less likely.
 
 The tool reads the game screen and runs the engine as a separate process. It does not use administrator rights.
+At startup it asks GitHub whether there is a new version (at most once a day; you can turn this off in "About…").
 
 ## FAQ
 

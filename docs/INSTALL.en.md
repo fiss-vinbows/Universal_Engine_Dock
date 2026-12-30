@@ -106,6 +106,9 @@ When you report a problem, include the version shown in "About…". Turn on "Wri
 
 ## 5. Updating and removing
 
+- **New version notice** — at startup, the app asks GitHub whether there is a new version (at most once a day) and says so at the bottom right of the main window. Click it to open the releases page.
+  It only reads the latest version number. Your settings and logs are not sent, and nothing is downloaded or replaced.
+  To stop it, turn off "Check for a new version at startup" in "About…"
 - **Update** — extract the new zip to another folder and copy `config/` if you want to keep your settings.
   The bundled engines in the new folder are used (engines you replaced with "Change…" keep pointing where you chose)
 - **Update only an engine** — select it in "Register engines…" and press "Change…" ([details](ENGINE_SPEC.en.md#replacing-a-bundled-engine-with-a-new-version))

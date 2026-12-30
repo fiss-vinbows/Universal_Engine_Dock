@@ -63,6 +63,10 @@ ENTRIES: dict[str, str] = {
     'GitHub を開く': 'Open GitHub',
     '新しい版を確かめる': 'Check for new versions',
     'GitHub のリリースのページをブラウザで開きます': 'Opens the GitHub releases page in your browser',
+    '起動した時に、新しい版があるかを調べる': 'Check for a new version at startup',
+    '1日に1回まで、GitHub に最新の版の番号を問い合わせます。新しい版があればメイン画面に出します。\nダウンロードや入れ替えはしません。切り替えは次に起動した時から効きます': 'Asks GitHub for the latest version number, at most once a day. If there is a new version, the main window says so.\nNothing is downloaded or replaced. The change takes effect the next time you start the app',
+    '新しい版 v{} があります': 'Version {} is available',
+    '使っている版は v{} です。押すと、GitHub のリリースのページをブラウザで開きます': 'You are using version {}. Click to open the GitHub releases page in your browser',
     # ゲームのキー設定(uedock/game_keys.py・uedock/ui/game_keys_dialog.py)
     'ゲームのキー設定…': 'Game key settings…',
     'ゲームのキー設定': 'Game key settings',

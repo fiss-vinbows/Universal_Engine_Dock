@@ -5,6 +5,7 @@
 - 支援モードの開始・終了(中身は各ゲームモードの start_assist)
 - シミュレーターのボタン(各ゲームモードが登録したもの)
 - エンジンの登録・プラグイン・バージョン情報
+- 新しい版の知らせ(uedock/update_check.py。調べ始めるのは uedock/app.py)
 - OBS 出力(OBS 出力プラグインが有効な時だけ。uedock/obs_output.py)
 - 録画(録画プラグインが有効な時だけ。uedock/recording.py)
 - プラグインの拡張(uedock/extension.py)が足す項目と、支援モードの前後の処理
@@ -50,6 +51,8 @@ from ..recording import (
 )
 from ..plugin_api import FEATURE_DEBUG_LOG, FEATURE_OBS_OVERLAY, FEATURE_RECORDING, FEATURE_VIRTUAL_CONTROLLER
 from ..plugin_loader import PluginManager, save_disabled, save_extra_dirs, set_current
+from ..update_check import UpdateChecker, load_enabled as load_update_check
+from ..version import RELEASES_URL, VERSION
 from .about_dialog import AboutDialog
 from .engine_dialog import EngineRegistryDialog
 from .game_keys_dialog import GameKeysDialog
@@ -67,6 +70,9 @@ PLAYED_LABEL = "このサイドのゲーム:"
 PLAYED_UNKNOWN_LABEL = "分からない(相手と同じとみなす)"
 # 支援モードが自分で止まった(ゲームのウィンドウが動いた等)のを確かめる間隔
 SESSION_POLL_MS = 500
+# 新しい版の知らせの文字の色(暗い画面・明るい画面のそれぞれで読める濃さのオレンジ)
+UPDATE_COLOR_DARK = "#ffb020"
+UPDATE_COLOR_LIGHT = "#b04a00"
 
 
 class SideBox(QtWidgets.QGroupBox):
@@ -387,6 +393,13 @@ class MainWindow(QtWidgets.QWidget):
         self._tool_layout = row  # プラグインの拡張が足すボタンの置き場(add_tool_widget)
         bottom = QtWidgets.QHBoxLayout()
         bottom.addLayout(row, 1)
+        # 新しい版の知らせ。見つかった時だけ出す
+        self.update_btn = QtWidgets.QPushButton()
+        self.update_btn.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL + "/latest")))
+        self.update_btn.hide()
+        bottom.addWidget(self.update_btn)
+        self.update_checker = UpdateChecker(self)
+        self.update_checker.found.connect(self._show_update)
         self.about_btn = QtWidgets.QPushButton("バージョン情報…")
         self.about_btn.setToolTip("使っている版の番号と、GitHub のページを出します")
         self.about_btn.clicked.connect(self._open_about)
@@ -776,6 +789,15 @@ class MainWindow(QtWidgets.QWidget):
 
     def _open_about(self) -> None:
         AboutDialog(self).exec()
+        if not load_update_check():
+            self.update_btn.hide()
+
+    def _show_update(self, version: str) -> None:
+        self.update_btn.setText(f"新しい版 v{version} があります")
+        self.update_btn.setToolTip(f"使っている版は v{VERSION} です。押すと、GitHub のリリースのページをブラウザで開きます")
+        dark = self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
+        self.update_btn.setStyleSheet(f"font-weight: bold; color: {UPDATE_COLOR_DARK if dark else UPDATE_COLOR_LIGHT};")
+        self.update_btn.show()
 
     def _open_game_keys(self) -> None:
         GameKeysDialog(self).exec()

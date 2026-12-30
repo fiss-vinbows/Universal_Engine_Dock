@@ -137,6 +137,7 @@ def main() -> None:
 
     window = MainWindow()
     window.show()
+    window.update_checker.start()  # 新しい版があるかを裏で調べる(オフにしていれば何もしない)
     app.exec()
 
 

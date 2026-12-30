@@ -1,6 +1,7 @@
 """「バージョン情報」画面: 使っている版と、GitHub のページへのリンク。
 
-新しい版があるかは調べない(通信しない)。リンクは押した時だけ、いつものブラウザで開く。
+この画面は通信しない。リンクは押した時だけ、いつものブラウザで開く。
+起動した時に新しい版を調べるか(uedock/update_check.py)を、ここで切り替える。
 """
 
 from __future__ import annotations
@@ -8,7 +9,9 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..paths import APP_NAME
+from ..update_check import load_enabled, save_enabled
 from ..version import GITHUB_URL, RELEASES_URL, VERSION
+from .toggle_switch import ToggleSwitch
 
 
 class AboutDialog(QtWidgets.QDialog):
@@ -26,6 +29,12 @@ class AboutDialog(QtWidgets.QDialog):
         self.url_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
         self.url_label.linkActivated.connect(self._open)
         root.addWidget(self.url_label)
+        self.update_switch = ToggleSwitch("起動した時に、新しい版があるかを調べる")
+        self.update_switch.setToolTip("1日に1回まで、GitHub に最新の版の番号を問い合わせます。新しい版があればメイン画面に出します。\n"
+                                      "ダウンロードや入れ替えはしません。切り替えは次に起動した時から効きます")
+        self.update_switch.setChecked(load_enabled())
+        self.update_switch.toggled.connect(save_enabled)
+        root.addWidget(self.update_switch)
         # Qt と PySide6 の行は、LGPL v3 の4条(使っていることと著作権の表示、ライセンス文の場所)のために要る
         note = QtWidgets.QLabel("ライセンス: GPL v3(同梱するもののライセンス文は licenses/ にあります)\n"
                                 "画面の部品に Qt と PySide6(LGPL v3)を使っています。Copyright (C) The Qt Company Ltd. and other contributors。"
