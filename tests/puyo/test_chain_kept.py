@@ -12,6 +12,8 @@ from uedock.games.puyo.engine.chain_sim import simulate_chain
 from uedock.games.puyo.engine.tracker import CHAIN_SCORE_WAIT_SECONDS, PlayerTracker, Snapshot, count_puyos
 from uedock.games.puyo.worker import AssistWorker, ChainCount
 
+TALL = ["..G...", "..B..."] * 5  # 3列目だけが高い盤面(1段目が消えた後、3列目が11段目まで残る)
+
 
 class ChainKeptTest(unittest.TestCase):
     def test_a_wrong_replacement_is_undone_by_the_score(self) -> None:
@@ -44,15 +46,19 @@ class ChainKeptTest(unittest.TestCase):
                 self.assertEqual(spawns, [30])
                 self.assertEqual((tr.turn, tr.next1, tr.next2), (93, *after))
 
-    def test_a_rival_chain_goes_on_until_the_next_pair(self) -> None:
-        """次の段を起こすぷよが出現マス(12段目の3列目)に落ちて読めない時も、1つの連鎖として数える。"""
-        full, mid = grid(["RRRRBY", "GYBYBY"]), grid(["GYBYBY"])
-        last = grid([".Y.Y.."])
+    def _rival(self, full) -> Feeder:
+        """盤面 full で発火した直後の、相手の側の追跡。"""
         fd = Feeder()
         fd.tracker = PlayerTracker(rival=True)
         fd.begin(full, (R, Y), (G, B), (Y, Y))
         fd.tracker.settling = True
         fd.tracker._await_spawn_after_chain = True
+        return fd
+
+    def test_a_rival_chain_goes_on_until_the_next_pair(self) -> None:
+        """次の段を起こすぷよが出現マス(12段目の3列目)に落ちて読めない時も、1つの連鎖として数える。"""
+        full, mid, last = grid(["RRRRBY", "GYBYBY", *TALL]), grid(["GYBYBY", *TALL]), grid([".YBY..", *TALL])
+        fd = self._rival(full)
         fd.feed(full, (G, B), (Y, Y), frames=10)
         fd.feed(mid, (G, B), (Y, Y), frames=35)
         fd.feed(last, (G, B), (Y, Y), frames=25)
@@ -60,7 +66,25 @@ class ChainKeptTest(unittest.TestCase):
         kinds = fd.kinds()
         self.assertEqual([kinds.count(k) for k in ("chain_start", "chain_step", "chain_end")], [1, 2, 1])
         self.assertLess(kinds.index("spawn"), kinds.index("chain_end"))
-        self.assertEqual(count_puyos(fd.tracker.settled), 2)
+        self.assertEqual(count_puyos(fd.tracker.settled), count_puyos(last))
+
+    def test_a_rival_chain_goes_on_while_a_group_is_seen(self) -> None:
+        """消える組が見えていれば、3列目が低くても、段の間が3秒あいても続きとして数える。"""
+        full, mid = grid(["RRRRBY", "BBBYGY", "...B.."]), grid(["BBBBGY"])
+        fd = self._rival(full)
+        fd.feed(full, (G, B), (Y, Y), frames=10)
+        fd.feed(mid, (G, B), (Y, Y), seconds=3.0)
+        self.assertNotIn("chain_end", fd.kinds())
+        fd.feed(grid(["....GY"]), (G, B), (Y, Y), seconds=0.6)
+        self.assertEqual([fd.kinds().count(k) for k in ("chain_start", "chain_end")], [1, 1])
+
+    def test_a_rival_chain_ends_at_once_when_nothing_can_hide(self) -> None:
+        """3列目が低ければ読めないぷよは無いので、次の組ぷよを待たずに終わりにする。"""
+        full = grid(["RRRRBY", "GYBYBY"])
+        fd = self._rival(full)
+        fd.feed(full, (G, B), (Y, Y), frames=10)
+        fd.feed(simulate_chain(full).final, (G, B), (Y, Y), seconds=0.6)
+        self.assertIn("chain_end", fd.kinds())
 
     def test_a_lost_rival_is_noticed_at_once(self) -> None:
         """相手が負けて盤面が空になった時は待たない(次の試合への切り替えが遅れる)。"""
@@ -74,9 +98,9 @@ class ChainKeptTest(unittest.TestCase):
 
     def test_garbage_that_fell_on_the_rival_is_taken_in(self) -> None:
         """終わりを待つ間に降ったおじゃまも、次の組ぷよが出た時の相手の盤面に入れる。"""
-        full = grid(["RRRRBY", "GYBYBY"])
+        full = grid(["RRRRBY", "GYBYBY", *TALL])
         fallen = [row[:] for row in simulate_chain(full).final]
-        for c in range(4):
+        for c in (0, 1, 3, 4):
             fallen[max(r for r in range(13) if fallen[r][c] == "empty")][c] = "garbage"
         fd = Feeder()
         fd.tracker = PlayerTracker(rival=True)

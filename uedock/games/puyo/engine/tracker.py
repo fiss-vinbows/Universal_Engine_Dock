@@ -56,7 +56,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .chain_infer import infer_chain, resume_chain, totals_fit
+from .chain_infer import SPAWN_COL, infer_chain, resume_chain, totals_fit
 from .chain_sim import ChainResult, simulate_chain
 from .puyo_field import COLS, ROWS
 from ..vision.cell_classifier import EMPTY, GARBAGE, GAME_COLORS, RED, UNKNOWN
@@ -92,7 +92,7 @@ NEXT_RESYNC_FRAMES = 8
 # 再現した連鎖の段がまだ残っている間は、ネクネクだけの変化(同じ組ぷよが続く時の出現の証拠)がこの秒数続くまで出現にしない。
 # 2026-12-19: 6連鎖の2段目の後にネクネクの (紫, 赤) を一瞬 (紫, 黄) と読み、連鎖を 2連鎖 360点で区切った
 SAME_PAIR_IN_CHAIN_SECONDS = 0.5
-# 相手の連鎖は、次の組ぷよが出るか、この秒数動かなくなるまで終わりにしない
+# 相手の連鎖は、読めないぷよが出現マスにあるかもしれない間と、消える組が見えている間は、次の組ぷよが出るか、この秒数動かなくなるまで終わりにしない
 RIVAL_CHAIN_QUIET_SECONDS = 4.0
 # ゲームの点数が再現の点数に届いていない間は、点数も盤面もこの秒数動かなくなるまで連鎖を終わりにしない
 # (2026-12-27: 1段を2段と数えた・盤面が一瞬空に読めた時に、最後の段の前で終わりにした。その時の点数の間隔は最大 1.5秒)
@@ -1468,10 +1468,14 @@ class PlayerTracker:
             return
         if (
             self.rival and self.chain_active and not self._spawned_in_chain
-            and count_puyos(settled) > 0  # 空なら負けか全消し。試合の終わりに気づくのが遅れないように、待たない
+            and (settled[2][SPAWN_COL] != EMPTY or has_poppable_group(settled))
             and snap.t - max(self._chain_last_change_t, self._chain_scored_t) < RIVAL_CHAIN_QUIET_SECONDS
         ):
-            return  # 13段目から出現マスに落ちたぷよは読めない。止まって見えても、まだ続くかもしれない
+            # 3列目の13段目から出現マス(12段目)に落ちたぷよは読めない。止まって見えても、まだ続くかもしれない。
+            # 消える組が見えている時も、下の2秒では足りないことがある(2026-12-25: 両側の大連鎖が重なった時、段の間が3秒あいて
+            # 9連鎖が3つに分かれた)。どちらでもなければ待たない(2026-12-30: いつも待つと、連鎖の後におじゃまが
+            # 降る時に終わりに気づくのが 1.5秒遅れ、連鎖前の相手の盤面で提案を出した)
+            return
         self.last_poppable = has_poppable_group(settled)
         # 連鎖中に次の組ぷよが出た(連鎖は終わっているはず)なら、盤面が SPAWNED_CHAIN_QUIET_SECONDS 変わらなければ待たない
         # (ネクスト枠の読み違いで連鎖の途中に出現を検出することもあるので、すぐには終えない。段の間の点滅は約0.5秒)
