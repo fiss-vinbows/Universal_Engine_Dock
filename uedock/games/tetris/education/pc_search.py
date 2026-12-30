@@ -11,6 +11,8 @@
   取れるパフェ(TST後にL→HOLDしてI→O→J→Z→T)を見逃していた。今はこの打ち切りを速く探す
   1回目だけに使い(見つかった手順は正しい)、見つからなければ打ち切りなしで探し直す。
 - 時間の上限を超えたら「見つからなかった」ではなく「未判定」(TIMEOUT)を返す。
+- ふだん使うのは、同じ規則・同じ順番で探す Rust 版(pc_native.py・native/pc-search/)。こちらは Rust 版が使えない時に使う。
+  片方の規則・順番を変えたら、もう片方も変える(tests/tetris/test_pc_native.py が突き合わせる)。
 """
 
 from __future__ import annotations

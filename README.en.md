@@ -153,6 +153,12 @@ The following data is not in the repository. The other features work without it.
 - Piece sequences of the actual game (`assets/haipuyo.txt.gz`) — without it, the simulator does not offer the actual-sequence mode
 - Digit samples for reading the Puyo score (`config/puyo_score_digits.npz`) — you can make it from your own recording with `tools/make_puyo_score_digits.py`.
   Without it, chain scores come only from simulation
+- Perfect clear finder executable — install [Rust](https://www.rust-lang.org/tools/install) and run the following to build it. Without it, a slower Python version is used
+
+  ```powershell
+  cargo build --release --manifest-path native/pc-search/Cargo.toml
+  ```
+
 - Engine executables (`engines/`)
 
 ## Layout
@@ -164,6 +170,7 @@ The following data is not in the repository. The other features work without it.
 - `uedock/virtual_controller.py`, `uedock/key_relay.py` — virtual controller and keyboard relay (UI in `plugins/virtual_controller/`; spec in [docs/VIRTUAL_CONTROLLER_SPEC.md](docs/VIRTUAL_CONTROLLER_SPEC.md), Japanese)
 - `uedock/ui/` — main window
 - `tests/` — tests. `venv\Scripts\python -m unittest discover -s tests -t .`
+- `native/pc-search/` — perfect clear finder written in Rust (used by the Tetris simulator and assist mode)
 - `tools/build_exe.py` — builds the release (usage at the top of the file)
 
 Code comments are in Japanese.

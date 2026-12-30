@@ -5,6 +5,7 @@
     - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の重み・styles.toml・weights.json
     - YamaNEKO: ../Puyo-YamaNEKO/engine/bin/yamaneko-bridge.exe と ../Puyo-YamaNEKO/weights/ の重み
     - 継続パフェの計算(pc-odds): ../Tetris/native/pc-odds/target/release/pc-odds.exe
+同じく、このリポジトリの中のパフェ探索(pc-search)がビルド済みであること(native/pc-search で cargo build --release)
 ama と Cold Clear 2 は同梱しない。
 
 セキュリティソフトの誤検知を減らすため、PyInstaller の起動部分(ブートローダー)は手元でビルドしたものを使う。
@@ -33,7 +34,7 @@ WORK = ROOT.parent  # 並べて置いたリポジトリの場所
 DIST = ROOT / "dist" / "UniversalEngineDock"
 SITE_PACKAGES = ROOT / "venv" / "Lib" / "site-packages"
 
-# 同梱する思考エンジンなど: (並べて置いたリポジトリのファイル, 配布物の engines/ からの場所)
+# 同梱する思考エンジンなど: (ビルドしたファイル, 配布物の engines/ からの場所)
 ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "target" / "release" / "tetrisai-bot.exe", "kasugai/tetrisai-bot.exe"),
     # 打ち方の表(--opening の「style=名前」で、重みと同じフォルダから読む)と、表が指す重み。
@@ -60,6 +61,8 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     # 打ち方 alice の重み(KasugAI v1.3.1 Alice。最初の設定で使う)
     (WORK / "TetrisAI" / "config" / "weights" / "alice.toml", "kasugai/alice.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
+    # このリポジトリの中のもの(ライセンスは本体と同じ GPL v3。外部のライブラリは使っていない)
+    (ROOT / "native" / "pc-search" / "target" / "release" / "pc-search.exe", "pc-search/pc-search.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
     # tetris_c4.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
@@ -70,6 +73,7 @@ ENGINE_FILES: list[tuple[Path, str]] = [
 ENGINE_DESCRIPTIONS = {
     "tetrisai-bot.exe": "KasugAI (Tetris engine, TBP)",
     "pc-odds.exe": "pc-odds (perfect clear calculator)",
+    "pc-search.exe": "pc-search (perfect clear finder)",
     "yamaneko-bridge.exe": "YamaNEKO (Puyo engine)",
 }
 AUTHOR = "fiss-vinbows"
@@ -103,7 +107,7 @@ def check_engines() -> None:
     """同梱するファイルが揃っているか、ビルドの前に確かめる(PyInstaller は時間がかかるので先に止める)。"""
     missing = [str(src) for src, _ in ENGINE_FILES + ENGINE_LICENSES if not src.exists()]
     if missing:
-        sys.exit("同梱する思考エンジンなどが見つかりません(並べて置いたリポジトリでビルドしてください):\n  " + "\n  ".join(missing))
+        sys.exit("同梱する思考エンジンなどが見つかりません(冒頭の説明の場所でビルドしてください):\n  " + "\n  ".join(missing))
 
 
 def check_weights_list(files: list[tuple[Path, str]]) -> None:

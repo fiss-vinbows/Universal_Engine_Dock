@@ -51,6 +51,7 @@ from uedock.games.tetris.engine.board_state import BoardState
 from uedock.games.tetris.engine.cold_clear_client import ColdClearClient, ColdClearMove
 from uedock.games.tetris.engine.opener_recovery import RecoveryGate, RecoveryState, RecoveryStep, TurnState, find_recovery
 from uedock.games.tetris.engine.ren_counter import RenCounter, rows_of
+from uedock.games.tetris.education.pc_native import find_pc
 from uedock.games.tetris.education.pc_odds import best_odds_move
 from uedock.games.tetris.capture.window_detect import (
     CLIENT_SIZE_PRESETS,
@@ -65,7 +66,6 @@ from uedock.games.tetris.capture.window_detect import (
     title_bar_rect,
 )
 from uedock.games.tetris.assist_view import load_assist_view, worker_options
-from uedock.games.tetris.education.pc_search import find_perfect_clear
 from uedock.games.tetris.education.rules import HIDDEN_ROWS as PC_HIDDEN_ROWS
 from uedock.games.tetris.engine.openers import (
     FormItem,
@@ -2251,7 +2251,7 @@ _PC_TEMPLATE = OpenerTemplate("パフェ", "Perfect Clear", "", ())
 
 
 class _PerfectClearSearch:
-    """支援モードのパフェ探索を別スレッドで1回行う(uedock.games.tetris.education.pc_searchを共用)。"""
+    """支援モードのパフェ探索を別スレッドで1回行う(uedock.games.tetris.education.pc_nativeを共用)。"""
 
     def __init__(self, key, board, sequence, hold, can_hold: bool, time_limit: float) -> None:
         self.key = key
@@ -2266,7 +2266,7 @@ class _PerfectClearSearch:
 
     def _run(self, board, sequence, hold, can_hold, time_limit) -> None:
         try:
-            self.result = find_perfect_clear(
+            self.result = find_pc(
                 board, sequence, hold, can_hold=can_hold, time_limit=time_limit, cancel=self.cancel
             )
         finally:
@@ -5175,7 +5175,7 @@ class AssistWorker(QtCore.QThread):
         """2巡目(TST)を置き終えて3巡目の図が無いとき、パフェを探す。
 
         3巡目の図はミノ順が合わないと組めず、AIの提示に戻って
-        パフェが出なかった(同じ局面でパフェ探索は約2秒でパフェを見つける)。探索は1〜2秒かかるので
+        パフェが出なかった(同じ局面でパフェ探索はパフェを見つける)。探索は長いと数秒かかるので
         別スレッドで行い、見つかるまではAIの提示を出す。局面(盤面・ミノ順・HOLD)が変わったら
         その結果は捨てて探し直す。見つかればテンプレと同じ形で1手ずつ提示する。
         """

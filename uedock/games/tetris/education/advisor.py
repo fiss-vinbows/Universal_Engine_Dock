@@ -444,7 +444,7 @@ class Advisor:
     _prefetch_executor: object = None
     _prefetch_turn: object = None  # 先読みを始めた手番(同じ手番で二重に始めない)
     _odds_key: object = None  # 計算中・表示中の継続パフェの入力
-    _pc_process: object = None  # パフェ探索の子プロセス(pc_process.PcSearchProcess。初めて探すときに作る)
+    _pc_process: object = None  # 裏で動かすパフェ探索(pc_process.PcSearchProcess。初めて探すときに作る)
     # 読み筋(1手目から最終手まで)と狙いの根拠を作るか。画面の「読み筋」を表示している間だけ
     reading_enabled: bool = False
     _ai_plan: list = field(default_factory=list)  # エンジンの応答の手順(PlannedMove。先頭が1手目)
@@ -461,7 +461,7 @@ class Advisor:
     def close(self) -> None:
         self._cancel_pc()
         if self._pc_process is not None:
-            self._pc_process.close()  # 子プロセスを残さない
+            self._pc_process.close()  # 探索のプロセスを残さない
             self._pc_process = None
         self._cancel_odds()
         self._cancel_prefetch()

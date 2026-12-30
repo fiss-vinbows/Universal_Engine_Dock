@@ -156,6 +156,11 @@ venv\Scripts\pip install -r requirements.txt
 - ぷよの点数表示を読む数字の見本(`config/puyo_score_digits.npz`) — 自分の録画から `tools/make_puyo_score_digits.py` で作れる。
   無ければ、連鎖の点数は再現だけで出す
 - 思考エンジンの実行ファイル(`engines/`)
+- パフェ(全消し)の探索の実行ファイル — [Rust](https://www.rust-lang.org/ja/tools/install) を入れて次を実行すると作れる。無ければ、時間のかかる Python 版で探す
+
+  ```powershell
+  cargo build --release --manifest-path native/pc-search/Cargo.toml
+  ```
 
 ## 構成
 
@@ -166,6 +171,7 @@ venv\Scripts\pip install -r requirements.txt
 - `uedock/virtual_controller.py`・`uedock/key_relay.py` — 仮想コントローラーとキーボードからの中継(画面は `plugins/virtual_controller/`。仕様は [docs/VIRTUAL_CONTROLLER_SPEC.md](docs/VIRTUAL_CONTROLLER_SPEC.md))
 - `uedock/ui/` — メイン画面
 - `tests/` — テスト。`venv\Scripts\python -m unittest discover -s tests -t .`
+- `native/pc-search/` — Rust 製のパフェの探索(テトリスのシミュレーターと支援モードが使う)
 - `tools/build_exe.py` — 配布物の作成(使い方はファイルの先頭)
 
 ## ライセンスと出典

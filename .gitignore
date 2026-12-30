@@ -22,6 +22,8 @@ engines/
 # PyInstaller のビルド成果物
 build/
 dist/
+# Rust のビルド成果物
+native/**/target/
 # 作業フォルダに展開した配布物
 UniversalEngineDock*/
 

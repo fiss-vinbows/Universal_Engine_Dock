@@ -1,0 +1,13 @@
+[package]
+name = "pc-search"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "パーフェクトクリア(パフェ)の探索。Universal Engine Dock の pc_search.py と同じ規則・同じ順番で探す"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
