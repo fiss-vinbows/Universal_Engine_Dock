@@ -110,7 +110,7 @@ class AssistSettingsPanel(QtWidgets.QWidget):
         self.plan_depth_spin.setValue(self.settings["plan_depth"])
         self.plan_depth_spin.setToolTip(
             "1なら今のミノの置き場所だけ、2以上なら2手目以降の読み筋も"
-            "小さいドット+番号で表示します。ラインが消える手より先は表示しません。"
+            "小さいドット+番号で表示します。ラインが消える手より先は、RENが続く間だけ表示します。"
         )
         self.plan_depth_spin.valueChanged.connect(self._on_plan_depth_changed)
         depth_row.addWidget(self.plan_depth_spin)

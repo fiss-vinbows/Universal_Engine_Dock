@@ -1006,6 +1006,37 @@ class TestPlanStepsOnScreen(unittest.TestCase):
         move = self._move("I", [(19, 6), (19, 7), (19, 8), (19, 9)], [("T", [(18, 0), (18, 1), (18, 2), (17, 1)])])
         self.assertEqual(_plan_steps_on_screen(board, move), [])
 
+    def _c4w(self, placement):  # noqa: ANN001, ANN202
+        """中央4列が空いた C4W(残り3マス)で、I を縦に3本続けて撃つ手順。"""
+        from uedock.games.tetris.engine.board_state import BoardState
+
+        board = BoardState()
+        for r in range(8, 20):
+            for c in (0, 1, 2, 7, 8, 9):
+                board.grid[r][c] = "G"
+        for c in (3, 4, 5):
+            board.grid[19][c] = "G"
+        # 縦の I(列6)で19行目が消える → 列6に3マス残る。次の J で1行、その次の O では消えない
+        move = self._move("I", [(r, 6) for r in range(16, 20)], [
+            ("J", [(19, 3), (19, 4), (19, 5), (18, 3)]),
+            ("O", [(18, 4), (18, 5), (17, 4), (17, 5)]),
+        ])
+        move.placement = placement
+        return board, move
+
+    def test_steps_continue_on_screen_rows_while_the_ren_goes_on(self) -> None:
+        from uedock.games.tetris.worker import _plan_steps_on_screen
+
+        board, move = self._c4w({"spin": "none"})
+        steps = _plan_steps_on_screen(board, move)
+        self.assertEqual([s.piece for s in steps], ["J"], "REN が切れる手からは出さない")
+        self.assertEqual(steps[0].cells, [(18, 3), (18, 4), (18, 5), (17, 3)], "消える前の画面の行に戻す")
+
+    def test_template_steps_still_stop_at_the_clear(self) -> None:
+        from uedock.games.tetris.worker import _plan_steps_on_screen
+
+        self.assertEqual(_plan_steps_on_screen(*self._c4w(None)), [])
+
     def test_steps_stop_after_the_move_that_clears_a_line(self) -> None:
         from uedock.games.tetris.worker import _plan_steps_on_screen
         from uedock.games.tetris.engine.board_state import BoardState

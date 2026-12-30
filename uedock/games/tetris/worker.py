@@ -50,6 +50,7 @@ from uedock.obs_output import SKIP_PROPERTY as OBS_SKIP_PROPERTY, content_area
 from uedock.games.tetris.engine.board_state import BoardState
 from uedock.games.tetris.engine.cold_clear_client import ColdClearClient, ColdClearMove
 from uedock.games.tetris.engine.opener_recovery import RecoveryGate, RecoveryState, RecoveryStep, TurnState, find_recovery
+from uedock.games.tetris.engine.ren_counter import RenCounter, rows_of
 from uedock.games.tetris.education.pc_odds import best_odds_move
 from uedock.games.tetris.capture.window_detect import (
     CLIENT_SIZE_PRESETS,
@@ -2568,32 +2569,47 @@ def ren_panel_text(board: BoardState, current: str | None, hold: str | None, nex
     return f"最大REN: {ren}REN" if ren >= PANEL_REN_MIN else ""
 
 
+def _visible_cells(cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """画面の上にはみ出すマス(行が負)を除く。"""
+    return [(r, c) for r, c in cells if r >= 0]
+
+
 def _plan_steps_on_screen(board: BoardState, move: ColdClearMove) -> list[PlanStep]:
     """読み筋(2手目以降)のうち、今の画面座標のまま表示できる手を返す。
 
     ライン消去が起きると、それ以降の手の着地マスは(盤面が下へ詰まるため)
     今の画面上の位置と対応しなくなる。1手目から順に仮想的に置いていき、
     ラインが消える手までを表示対象にする(その手自身は消去前の座標なので
-    表示できる。次の手からは表示しない)。
+    表示できる)。
+
+    その先は、次の手もラインを消す(REN が続く)間だけ表示する。C4W を撃つ間は毎手消えるので、
+    ここで打ち切ると今の手しか出ず、消していく順番が分からなかった。着地マスは、消える前の
+    今の画面の行に戻す(消える行をまたぐミノは、画面では上下に分かれて見える)。
     """
     steps: list[PlanStep] = []
-    if not move.plan:
-        return steps
     placed = board.clone()
-    for r, c in move.landing_cells:
-        if 0 <= r < placed.height and 0 <= c < placed.width:
-            placed.grid[r][c] = move.piece
-    placed, cleared = placed.clear_lines()
-    if cleared:
-        return steps
-    for piece, cells in move.plan:
-        steps.append(PlanStep(piece=piece, cells=list(cells)))
+    screen_rows = list(range(placed.height))  # 今の盤面の各行が、画面のどの行だったか(画面の外は負)
+
+    def place(piece: str, cells) -> bool:  # noqa: ANN001
+        """置いて揃った行を消す。消えたら True。"""
+        nonlocal placed, screen_rows
         for r, c in cells:
             if 0 <= r < placed.height and 0 <= c < placed.width:
                 placed.grid[r][c] = piece
+        kept = [y for y, row in zip(screen_rows, placed.grid) if any(cell is None for cell in row)]
         placed, cleared = placed.clear_lines()
-        if cleared:
+        screen_rows = [-1] * (placed.height - len(kept)) + kept
+        return bool(cleared)
+
+    clearing = place(move.piece, move.landing_cells)
+    for piece, cells in move.plan or []:
+        shown = [(screen_rows[r] if r >= 0 else r, c) for r, c in cells]
+        cleared = place(piece, cells)
+        # テンプレ・パフェの手順(placement が無い)は座標の決まりが違うので、従来どおり消える手までにする
+        if clearing and (move.placement is None or not cleared or any(r < 0 for r, _c in shown)):
             break
+        steps.append(PlanStep(piece=piece, cells=shown))
+        clearing = clearing or cleared
     return steps
 
 
@@ -2958,6 +2974,11 @@ class AssistWorker(QtCore.QThread):
         # 要求を見送ったtickで固定(HOLD変化なしのnext_advanced)があったか。
         # 再試行のtickで探索木の引き継ぎ(play)を判断するために持ち越す。
         self._cc_pending_lock = False
+        # 消去の演出を待つための控え(_wait_for_settled_board)
+        self._full_row_ticks = 0
+        self._clearing_since: float | None = None
+        self._settle_since: float | None = None
+        self._ren = RenCounter()  # 今続いている REN と B2B(局面を渡し直す時に AI へ伝える)
         # 進行中の開幕テンプレ(_OpenerRun参照)。Noneなら通常どおりAIの提案を出す。
         self._opener: _OpenerRun | None = None
         # 直前に1つの図を置き終えたテンプレ。次の図(2巡目以降)はこのテンプレの
@@ -3600,6 +3621,7 @@ class AssistWorker(QtCore.QThread):
         board_settling = not board_predicted and not self._unhandled_garbage_rise and any(
             cell is not None and cell[0] is None for row in recognition.pending_grid for cell in row
         )
+        board_forced = False  # 信用できる読み取りが長く得られず、今の盤面をそのまま受け入れたか
         if board_settling and board_data_trustworthy:
             board_data_trustworthy = False
             if significant_change and self._debug_log_file is not None:
@@ -3641,7 +3663,7 @@ class AssistWorker(QtCore.QThread):
                     f"(信頼できる読み取りが{blocked_sec:.2f}秒得られなかったため強制受理) =====\n"
                 )
                 self._debug_log_file.flush()
-            board_data_trustworthy = True
+            board_data_trustworthy = board_forced = True
             self._last_board_key = recognition.board_key
             self._pending_board_key = None
             if board_settling:
@@ -3663,6 +3685,13 @@ class AssistWorker(QtCore.QThread):
         if board_data_trustworthy:
             self._last_board_trustworthy_time = now_board_trust
 
+        # 行が消える演出の途中と、演出で乱れたままの手番の始めは、要求も新しい提示もしない(_wait_for_settled_board)
+        clearing = self._wait_for_settled_board(recognition, next_advanced)
+        if clearing and not (board_forced and (next_advanced or self._cc_pending_lock)):
+            board_data_trustworthy = False
+        else:
+            clearing = False
+
         # 表示中の提示が、信用できる
         # 盤面の既存ブロックと一部だけ重なっていたら、明らかな誤りなので取り消して計算し直す。
         # 4マスすべて埋まった場合は提示どおりに置いた(stale_suggestion_detectedの担当)ので対象外。
@@ -3673,6 +3702,12 @@ class AssistWorker(QtCore.QThread):
             if shown is not None and shown.landing_cells
             else 0
         )
+        # 置いた(着地した)操作ミノ自身との重なりは誤りではない。実機では、着地の光で4マスのうち2〜3マスしか
+        # 読めないと「一部だけ重なった」とみなして取り消し、置き終わったミノで考え直した手を重ねて出していた。
+        # 次の手番になるまで、提示も思考もそのままにする。
+        landed = overlap > 0 and not next_advanced and self._piece_has_landed(recognition)
+        if landed and not board_forced:
+            board_data_trustworthy = False
         if board_data_trustworthy and shown is not None and 0 < overlap < len(shown.landing_cells):
             self._interference_ticks += 1
         else:
@@ -3717,6 +3752,11 @@ class AssistWorker(QtCore.QThread):
             if next_advanced and not hold_changed_now:
                 self._committed_placement = None
                 self._cc_pending_lock = True
+        if clearing and self._last_valid_draw_data is not None:
+            # 置き終わった手のドットを残すと、消えてずれた盤面のブロックに重なって見える
+            self._last_valid_draw_data = None
+            self._last_draw_data_set_time = time.monotonic()
+            self.draw_data_ready.emit(None)
         if significant_change and board_data_trustworthy:
             # 新しいミノがスポーンした時だけCold Clear 2に新しい局面を渡し、
             # バックグラウンドでの継続思考を開始させる。同じミノを操作している
@@ -3841,6 +3881,11 @@ class AssistWorker(QtCore.QThread):
                 elif next_shift is not None:
                     self._opener_locks = None
             self._cc_pending_lock = False
+            self._count_ren(
+                recognition,
+                locked_now=locked_now,
+                pieces=(previous_piece, old_hold_piece, effective_hold_piece) if previous_piece is not None else (),
+            )
             self._update_opener(recognition, locked_now=locked_now, garbage_rise=garbage_rise)
             self._unhandled_garbage_rise = 0
             committed_before_lock = self._committed_placement
@@ -4016,6 +4061,8 @@ class AssistWorker(QtCore.QThread):
                         effective_hold_for_key,
                         list(recognition.next_queue),
                         disallow_hold=self._disallow_hold_active,
+                        combo=self._ren.combo,
+                        back_to_back=self._ren.back_to_back,
                     )
                 except COLD_CLEAR_ERRORS as exc:
                     self._handle_cold_clear_failure(exc)
@@ -4035,6 +4082,9 @@ class AssistWorker(QtCore.QThread):
             # 以降の検査(実行可能なミノか、物理的に成立するか)は同じように通す。
             best = self._opener.as_move()
 
+        if clearing or landed:
+            best = None  # 置き終わったミノについての答え
+
         if best is not None and best.piece not in _available_pieces(
             self._last_current_piece, recognition.hold_piece, recognition.next_queue
         ):
@@ -4048,7 +4098,8 @@ class AssistWorker(QtCore.QThread):
                 self._debug_log_file.flush()
             best = None
 
-        if best is not None and not recognition.board.is_placement_physically_valid(best.landing_cells):
+        # 一番上まで積んだ時の、画面の上にはみ出すマスは見ない(I を立てる手などが、置けるのに捨てられて何も出なかった)
+        if best is not None and not recognition.board.is_placement_physically_valid(_visible_cells(best.landing_cells)):
             # 黙って捨てると「提案が出ない」の原因を追えない
             # (実機で、ライン消去前の盤面で得た提案が消去後の盤面で成立せず、
             # 痕跡なく捨てられ続けていた)。捨てた事実をログに残す。
@@ -4100,6 +4151,8 @@ class AssistWorker(QtCore.QThread):
                         effective_hold_for_key,
                         list(recognition.next_queue),
                         disallow_hold=self._disallow_hold_active,
+                        combo=self._ren.combo,
+                        back_to_back=self._ren.back_to_back,
                     )
                 except COLD_CLEAR_ERRORS as exc:
                     self._handle_cold_clear_failure(exc)
@@ -4114,7 +4167,7 @@ class AssistWorker(QtCore.QThread):
         if best is not None:
             draw_data = OverlayDrawData(
                 piece=best.piece,
-                landing_cells=best.landing_cells,
+                landing_cells=_visible_cells(best.landing_cells),
                 use_hold=best.use_hold,
                 plan_steps=_plan_steps_on_screen(recognition.board, best)[: self._shown_plan_count()],
                 label=(
@@ -5500,6 +5553,75 @@ class AssistWorker(QtCore.QThread):
             self._debug_log_file.write(f"----- 開幕テンプレ: {text} -----\n")
             self._debug_log_file.flush()
 
+    # 前の盤面から1手で説明できないマスがこれより多ければ、まだ演出で乱れているとみなす。
+    # これ以下でも、置いたミノの一部が読めていないことがあるので、ぴったり合うまで少しだけ(SETTLE_EXACT_SEC)待つ
+    SETTLED_BOARD_MISMATCH = 2
+    SETTLE_EXACT_SEC = 0.1
+    # 手番の始めに盤面が収まるのを待つ上限。録画では、乱れは 0.05〜0.25 秒で収まっていた
+    SETTLE_TIMEOUT_SEC = 0.35
+    # 行が消え始めてから次の手番になるまでの上限(録画では 0.6〜0.7 秒)。読み違いで止まり続けないための保険
+    LINE_CLEAR_TIMEOUT_SEC = 1.2
+
+    def _wait_for_settled_board(self, recognition: RecognitionResult, next_advanced: bool) -> bool:
+        """今の盤面で考えさせても無駄な間(消去の演出中と、その直後の乱れ)ならTrue。
+
+        実機の録画では、行が消えている間に、置き終わったミノがまだ操作ミノのまま何度も考え直し、その答えを
+        ブロックに重ねて出していた。次の手番になった直後も、光で8〜14マス読み違えた盤面を渡していた。
+        """
+        if self._opener is not None or self._opener_continuing is not None:
+            # テンプレは図と照らし合わせて進めるので、AIへ渡す盤面の乱れに左右されない
+            self._full_row_ticks, self._clearing_since, self._settle_since = 0, None, None
+            return False
+        now = time.monotonic()
+        full_rows = any(all(cell is not None for cell in row) for row in recognition.board.grid)
+        if next_advanced or self._cc_pending_lock:
+            self._full_row_ticks, self._clearing_since = 0, None
+            if next_advanced:
+                self._settle_since = now
+            if not self._ren.started or self._settle_since is None:
+                return False
+            waited = now - self._settle_since
+            if full_rows:
+                return waited < self.LINE_CLEAR_TIMEOUT_SEC
+            if waited >= self.SETTLE_TIMEOUT_SEC:
+                return False
+            pieces = (self._last_current_piece, self._prev_hold_piece, recognition.hold_piece)
+            allowed = self.SETTLED_BOARD_MISMATCH if waited >= self.SETTLE_EXACT_SEC else 0
+            return self._ren.unexplained(rows_of(recognition.board.grid), pieces) > allowed
+        if self._clearing_since is not None:
+            if now - self._clearing_since < self.LINE_CLEAR_TIMEOUT_SEC:
+                return True
+            if not full_rows:
+                self._clearing_since, self._full_row_ticks = None, 0
+            return False
+        self._full_row_ticks = self._full_row_ticks + 1 if full_rows else 0
+        if self._full_row_ticks >= 2:  # 1回だけなら光の読み違いかもしれない
+            self._clearing_since = now
+        return self._clearing_since is not None
+
+    def _piece_has_landed(self, recognition: RecognitionResult) -> bool:
+        """手番の始めの盤面から増えたのが、操作ミノを置いたマスだけか。"""
+        pieces = (self._last_current_piece, recognition.hold_piece)
+        return self._ren.is_own_piece(rows_of(recognition.board.grid), pieces)
+
+    def _count_ren(self, recognition: RecognitionResult, *, locked_now: bool, pieces: tuple[str | None, ...]) -> None:
+        """今の REN と B2B を数える。提示済みの手とテンプレの手順を進める前に呼ぶ。
+
+        pieces: 直前に置かれたかもしれないミノ(操作ミノと、交換を見落とした時のための HOLD の中身)。
+        """
+        board, _ = recognition.board.clear_lines()
+        rows = rows_of(board.grid)
+        if not any(rows) and recognition.hold_known and recognition.hold_piece is None:
+            self._ren.reset()  # 新しい対局
+        step = self._opener.current_step() if self._opener is not None else None
+        spin = step.spin if step is not None else (self._committed_placement_tbp or {}).get("spin", "none") != "none"
+        before = self._ren.combo
+        self._ren.observe(
+            rows, locked=locked_now, pieces=pieces, spin=spin and self._committed_placement is not None
+        )
+        if self._debug_log_file is not None and self._ren.combo != before:
+            self._debug_log_file.write(f"----- REN: {before} -> {self._ren.combo} -----\n")
+
     def _request_thinking(
         self,
         recognition: RecognitionResult,
@@ -5582,6 +5704,8 @@ class AssistWorker(QtCore.QThread):
             effective_hold_piece,
             list(recognition.next_queue),
             disallow_hold=just_held,
+            combo=self._ren.combo,
+            back_to_back=self._ren.back_to_back,
         )
         # 引き継ぎはNEXT5枠がすべて読めている時だけ始める。欠けたまま始めると
         # 以後どのNEXTを渡したか対応が取れない。disallow_hold(ホールド偽装)で

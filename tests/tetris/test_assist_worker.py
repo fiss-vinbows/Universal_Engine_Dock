@@ -944,14 +944,14 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
             self.worker._tick_once(capture=MagicMock())  # 初回: (19,0)への提案が確定
 
         self.received_draw_data.clear()
-        self.cold_clear.poll_suggestion.return_value = _move("L", landing_cells=[(19, 1)])
+        self.cold_clear.poll_suggestion.return_value = _move("L", landing_cells=[(19, 5)])
         with patch(
             "uedock.games.tetris.worker.recognize",
             # 新しいミノ(L)がスポーンし、かつ直前の提案していたセル(19,0)は
             # 既に埋まっている(=Iが実行済み)。next_queueも進める(next_advanced
             # がTrueにならないとstart_thinking自体が呼ばれないため)。
             return_value=_recognition(
-                current_piece="L", filled_cells=((19, 0),), next_queue=("L", "J", "S", "Z", "I")
+                current_piece="L", filled_cells=((19, 0), (19, 1), (19, 2), (19, 3)), next_queue=("L", "J", "S", "Z", "I")
             ),
         ):
             self.worker._tick_once(capture=MagicMock())
@@ -1167,26 +1167,93 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         self.cold_clear.start_thinking.assert_not_called()
 
     def test_plausible_line_clear_cell_count_drop_allows_start_thinking(self) -> None:
-        # 上のテストの対比: ライン消去で説明できる減少(列数ぶんちょうど)は
-        # 正常に受理されるべき。
-        self.cold_clear.poll_suggestion.return_value = _move("A")
-        stable_recognition = _recognition(
-            current_piece="A",
-            filled_cells=tuple((19, c) for c in range(10)) + tuple((18, c) for c in range(5)),
-        )
-        with patch("uedock.games.tetris.worker.recognize", return_value=stable_recognition):
-            self.worker._tick_once(capture=MagicMock())  # 初回: 15マス埋まった状態で確定
-
+        # 上のテストの対比: ライン消去で説明できる減少は正常に受理されるべき。
+        self._tick(_recognition(current_piece="I", filled_cells=self.WELL), 1000.0)  # 14マスで確定
         self.cold_clear.start_thinking.reset_mock()
-        # 新しいミノ(B)がスポーンし、かつ1行(10マス)がライン消去で消えた
-        # (15マス→5マス、10マス減=列数の倍数)。next_queueも進める。
-        cleared_recognition = _recognition(
-            current_piece="B", filled_cells=tuple((18, c) for c in range(5)), next_queue=("L", "J", "S", "Z", "I")
-        )
-        with patch("uedock.games.tetris.worker.recognize", return_value=cleared_recognition):
-            self.worker._tick_once(capture=MagicMock())
-
+        # 新しいミノ(O)がスポーンし、右端に立てた I で1行消えた(+4 -10)。next_queueも進める。
+        self._tick(_recognition(current_piece="O", filled_cells=self.WELL_CLEARED, next_queue=self.NEXT_TURN), 1000.1)
         self.cold_clear.start_thinking.assert_called_once()
+
+    # 右端だけ空いた1行と、その上の5マス。右端に I を立てると1行消えて WELL_CLEARED になる
+    WELL = tuple((19, c) for c in range(9)) + tuple((18, c) for c in range(5))
+    WELL_CLEARED = tuple((19, c) for c in range(5)) + ((19, 9), (18, 9), (17, 9))
+    NEXT_TURN = ("L", "J", "S", "Z", "I")
+
+    def _tick(self, recognition: RecognitionResult, now: float) -> None:
+        with patch("uedock.games.tetris.worker.time.monotonic", return_value=now):
+            with patch("uedock.games.tetris.worker.recognize", return_value=recognition):
+                self.worker._tick_once(capture=MagicMock())
+
+    def test_nothing_is_requested_or_shown_while_lines_are_clearing(self) -> None:
+        # 実機: 行が消える約0.6秒の間、置き終わったミノがまだ操作ミノのまま何度も考え直し、
+        # その答えのドットがブロックに重なって出ていた
+        self.cold_clear.poll_suggestion.return_value = _move("I", landing_cells=[(19, 9), (18, 9), (17, 9), (16, 9)])
+        self._tick(_recognition(current_piece="I", filled_cells=self.WELL), 1000.0)
+        self.assertIsNotNone(self.received_draw_data[-1])
+        self.cold_clear.start_thinking.reset_mock()
+
+        self.cold_clear.poll_suggestion.return_value = _move("I", landing_cells=[(18, 5), (18, 6), (18, 7), (18, 8)])
+        landed = _recognition(current_piece="I", filled_cells=self.WELL + ((19, 9), (18, 9), (17, 9), (16, 9)))
+        for i in range(1, 12):
+            self._tick(landed, 1000.0 + i * 0.05)
+        self.cold_clear.start_thinking.assert_not_called()
+        self.assertIsNone(self.received_draw_data[-1])
+
+        self._tick(_recognition(current_piece="O", filled_cells=self.WELL_CLEARED, next_queue=self.NEXT_TURN), 1000.6)
+        self.cold_clear.advance_thinking.assert_called_once()  # 提示どおりに置いたので、探索を引き継ぐ
+        self.assertEqual(self.worker._ren.combo, 1)
+
+    def test_a_new_turn_waits_until_the_board_is_out_of_the_clear_effect(self) -> None:
+        # 実機: 次の手番になった直後は、光で8〜14マス読み違えた盤面をAIへ渡していた
+        self.cold_clear.poll_suggestion.return_value = _move("I")
+        self._tick(_recognition(current_piece="I", filled_cells=self.WELL), 1000.0)
+        self.cold_clear.start_thinking.reset_mock()
+        glare = _recognition(
+            current_piece="O", filled_cells=self.WELL_CLEARED + tuple((12, c) for c in range(8)), next_queue=self.NEXT_TURN
+        )
+        self._tick(glare, 1000.1)
+        self.cold_clear.start_thinking.assert_not_called()
+        self._tick(_recognition(current_piece="O", filled_cells=self.WELL_CLEARED, next_queue=self.NEXT_TURN), 1000.2)
+        self.cold_clear.start_thinking.assert_called_once()
+        self.assertEqual(self.cold_clear.start_thinking.call_args.kwargs["combo"], 1)
+
+    def test_a_board_that_never_settles_is_used_after_the_time_limit(self) -> None:
+        self.cold_clear.poll_suggestion.return_value = _move("I")
+        self._tick(_recognition(current_piece="I", filled_cells=self.WELL), 1000.0)
+        self.cold_clear.start_thinking.reset_mock()
+        odd = _recognition(
+            current_piece="O", filled_cells=self.WELL + tuple((12, c) for c in range(8)), next_queue=self.NEXT_TURN
+        )
+        self._tick(odd, 1000.1)
+        self.cold_clear.start_thinking.assert_not_called()
+        self._tick(odd, 1000.1 + AssistWorker.SETTLE_TIMEOUT_SEC)
+        self.cold_clear.start_thinking.assert_called_once()
+
+    def test_the_landed_piece_is_not_an_interference(self) -> None:
+        # 実機: 提示どおりに置いた瞬間、着地の光で4マスのうち2マスしか読めず「既存ブロックと重なった」とみなし、
+        # 置き終わったミノで考え直した別の手を、同じ場所に重ねて出していた。別の場所へ置いた時も次の手番を待つ
+        cells = [(19, 5), (19, 6), (18, 5), (18, 6)]
+        base = tuple((19, c) for c in range(3))
+        for landed in (((19, 5), (18, 5)), tuple(cells), ((19, 6), (19, 7), (18, 6), (18, 7))):
+            with self.subTest(landed=landed):
+                self.setUp()
+                self.cold_clear.poll_suggestion.return_value = _move("O", landing_cells=cells)
+                self._tick(_recognition(current_piece="O", filled_cells=base), 1000.0)
+                shown = [d for d in self.received_draw_data if d is not None]
+                self.cold_clear.start_thinking.reset_mock()
+                self.cold_clear.poll_suggestion.return_value = _move("O", landing_cells=[(17, 5), (17, 6), (16, 5), (16, 6)])
+                for i in range(1, 6):
+                    self._tick(_recognition(current_piece="O", filled_cells=base + landed), 1000.0 + i * 0.05)
+                self.cold_clear.start_thinking.assert_not_called()
+                self.assertIn(self.received_draw_data[-1], (shown[-1], None))  # 全部読めたら消してよい
+
+    def test_a_piece_sticking_out_above_the_screen_is_still_shown(self) -> None:
+        # 実機: 画面いっぱいに積んだ C4W で、I を立てる手の一番上の1マスが画面の外になり、「成立しない」と捨てて
+        # 何も出なかった。見えるマスだけを出す
+        column = tuple((r, 0) for r in range(3, 20))
+        self.cold_clear.poll_suggestion.return_value = _move("I", landing_cells=[(-1, 0), (0, 0), (1, 0), (2, 0)])
+        self._tick(_recognition(current_piece="I", filled_cells=column), 1000.0)
+        self.assertEqual(self.received_draw_data[-1].landing_cells, [(0, 0), (1, 0), (2, 0)])
 
     def test_i_j_misclassification_flicker_does_not_cause_repeated_resets(self) -> None:
         # 実機ログで確認された不具合の回帰テスト: I/Jは色相が非常に近く
@@ -1443,15 +1510,15 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         self.cold_clear.poll_suggestion.return_value = _move("A")
         stable_recognition = _recognition(
             current_piece="A",
-            filled_cells=tuple((19, c) for c in range(10)) + tuple((18, c) for c in range(5)),
+            filled_cells=tuple((19, c) for c in range(9)) + tuple((18, c) for c in range(5)),
         )
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0):
             with patch("uedock.games.tetris.worker.recognize", return_value=stable_recognition):
-                self.worker._tick_once(capture=MagicMock())  # 初回: 15マスで確定
+                self.worker._tick_once(capture=MagicMock())  # 初回: 14マスで確定
         self.cold_clear.start_thinking.reset_mock()
 
         # 新規スポーン(next_queueが進む)と同時に、ライン消去では説明できない
-        # 減少(15→1)が観測された: 要求は見送られる。
+        # 減少(14→1)が観測された: 要求は見送られる。
         noisy = _recognition(current_piece="B", filled_cells=((19, 0),), next_queue=("L", "J", "S", "Z", "I"))
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.05):
             with patch("uedock.games.tetris.worker.recognize", return_value=noisy):
@@ -1463,7 +1530,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         # が、見送った要求はここで出るべき。
         recovered = _recognition(
             current_piece="B",
-            filled_cells=tuple((19, c) for c in range(10)) + tuple((18, c) for c in range(5)),
+            filled_cells=tuple((19, c) for c in range(9)) + tuple((18, c) for c in range(5)),
             next_queue=("L", "J", "S", "Z", "I"),
         )
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.1):
@@ -1544,14 +1611,14 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         # 色の保留で要求を止めると、ほぼ毎手番で盤面信頼タイムアウト(0.3秒)
         # まで待つことになる。
         self.cold_clear.poll_suggestion.return_value = _move("A")
-        bottom = tuple((19, c) for c in range(10))
+        bottom = tuple((19, c) for c in range(9))
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0):
             with patch("uedock.games.tetris.worker.recognize", return_value=_recognition(current_piece="A", filled_cells=bottom)):
                 self.worker._tick_once(capture=MagicMock())
         self.cold_clear.start_thinking.reset_mock()
 
         rec = _recognition(
-            current_piece="B", filled_cells=bottom + ((18, 0), (18, 1)),
+            current_piece="B", filled_cells=bottom + ((18, 0), (18, 1), (17, 0), (17, 1)),
             pending_color_cells=((18, 0), (18, 1)), next_queue=("L", "J", "S", "Z", "I"),
         )
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.1):
@@ -1690,6 +1757,29 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
 
         self.cold_clear.advance_thinking.assert_not_called()
         self.cold_clear.start_thinking.assert_called_once()
+
+    def test_restart_during_a_ren_tells_the_engine_the_combo(self) -> None:
+        # 提示と違う所に置いて局面を渡し直す時、続いている REN を 0 と伝えると、AI は C4W を撃つのをやめて積んでいた。
+        almost = tuple((19, c) for c in range(9)) + tuple((18, c) for c in range(9))
+        self.cold_clear.poll_suggestion.return_value = _move("T", landing_cells=[(17, 0), (17, 1), (17, 2), (16, 1)])
+        with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0):
+            with patch("uedock.games.tetris.worker.recognize", return_value=_recognition(current_piece="T", filled_cells=almost)):
+                self.worker._tick_once(capture=MagicMock())
+                self.worker._tick_once(capture=MagicMock())
+        self.assertEqual(self.cold_clear.start_thinking.call_args.kwargs["combo"], 0)
+        self.cold_clear.start_thinking.reset_mock()
+        # 18マス + 4マス - 10マス(1行消えた)
+        after = tuple((19, c) for c in range(9)) + ((18, 9), (18, 8), (17, 9))
+        advanced = ("L", "J", "S", "Z", "I")
+        with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.5):
+            with patch(
+                "uedock.games.tetris.worker.recognize",
+                return_value=_recognition(current_piece=None, filled_cells=after, next_queue=advanced, next_slots_raw=advanced),
+            ):
+                self.worker._tick_once(capture=MagicMock())
+                self.worker._tick_once(capture=MagicMock())
+        self.cold_clear.start_thinking.assert_called_once()
+        self.assertEqual(self.cold_clear.start_thinking.call_args.kwargs["combo"], 1)
 
     def test_timeout_refresh_keeps_the_tree_when_the_board_matches(self) -> None:
         # タイムアウト保険: 引き継ぎ中で盤面が内部局面と一致していれば
@@ -1837,7 +1927,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         self.cold_clear.poll_suggestion.return_value = _move("A")
         before = _recognition(current_piece="J", hold_piece="O", next_queue=("L", "S", "Z", "I", "T"))
         after = _recognition(
-            current_piece=None, hold_piece="L", next_queue=("S", "Z", "I", "T", "J"), filled_cells=((19, 0),)
+            current_piece=None, hold_piece="L", next_queue=("S", "Z", "I", "T", "J"), filled_cells=((18, 0), (19, 0), (19, 1), (19, 2))
         )
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0):
             with patch("uedock.games.tetris.worker.recognize", return_value=before):
