@@ -92,6 +92,8 @@ NEXT_RESYNC_FRAMES = 8
 # 再現した連鎖の段がまだ残っている間は、ネクネクだけの変化(同じ組ぷよが続く時の出現の証拠)がこの秒数続くまで出現にしない。
 # 2026-12-19: 6連鎖の2段目の後にネクネクの (紫, 赤) を一瞬 (紫, 黄) と読み、連鎖を 2連鎖 360点で区切った
 SAME_PAIR_IN_CHAIN_SECONDS = 0.5
+# 相手の連鎖は、次の組ぷよが出るか、この秒数動かなくなるまで終わりにしない
+RIVAL_CHAIN_QUIET_SECONDS = 4.0
 # ゲームの点数が再現の点数に届いていない間は、点数も盤面もこの秒数動かなくなるまで連鎖を終わりにしない
 # (2026-12-27: 1段を2段と数えた・盤面が一瞬空に読めた時に、最後の段の前で終わりにした。その時の点数の間隔は最大 1.5秒)
 CHAIN_SCORE_WAIT_SECONDS = 2.0
@@ -468,6 +470,8 @@ class PlayerTracker:
     turn: int = 0  # spawn のたびに増える
     # 配ぷよ読み用: 手番ごとの操作中の組ぷよ(画面の色)。試合ごとに追跡を作り直すので試合の最初からの履歴になる
     pair_by_turn: dict = field(default_factory=dict)
+    rival: bool = False  # 相手の側か(13段目のぷよの色を、自分の手から知ることができない)
+    _chain_scored_t: float = -1.0  # 点数表示で連鎖の段が進んだのを最後に見た時刻
     chain_active: bool = False
     all_clear: bool = False  # 全消しボーナスを持っている(連鎖で盤面が空になった〜次の連鎖まで)
     chain_steps: int = 0  # 進行中(または直前)の連鎖の連鎖数の推定(点滅で段が合流するため過小になりがち)
@@ -1270,6 +1274,7 @@ class PlayerTracker:
             and self._spawned_in_chain_t - self._last_chain_step_t >= SPAWN_AFTER_STEP_MIN_SECONDS and count_puyos(exp.final) > 0
         ):
             self._take_in(snap, [row[:] for row in exp.final], events, "chain_result")
+            self._keep_watching_rival()
             return
         if self.chain_active and self._spawned_in_chain and snap.t - self._spawned_in_chain_t >= SPAWNED_CHAIN_FORCE_END_SECONDS:
             # 再現した連鎖後の盤面があればそれを(全消しの再現は偽の全消しを避けるため使わない)、無ければ直近の観測を取り込む
@@ -1278,6 +1283,7 @@ class PlayerTracker:
             else:
                 board = self.observed_cells if self.observed_cells is not None else self.settled
             self._take_in(snap, [row[:] for row in board], events, "spawned_in_chain")
+            self._keep_watching_rival()
             return
         # 出現位置の組ぷよは確定盤面に関係ないので、そこが unknown でも盤面更新を止めない
         cells = clear_spawn_cells(snap.cells)
@@ -1460,6 +1466,12 @@ class PlayerTracker:
             return
         if self._score_not_reached(snap.t):
             return
+        if (
+            self.rival and self.chain_active and not self._spawned_in_chain
+            and count_puyos(settled) > 0  # 空なら負けか全消し。試合の終わりに気づくのが遅れないように、待たない
+            and snap.t - max(self._chain_last_change_t, self._chain_scored_t) < RIVAL_CHAIN_QUIET_SECONDS
+        ):
+            return  # 13段目から出現マスに落ちたぷよは読めない。止まって見えても、まだ続くかもしれない
         self.last_poppable = has_poppable_group(settled)
         # 連鎖中に次の組ぷよが出た(連鎖は終わっているはず)なら、盤面が SPAWNED_CHAIN_QUIET_SECONDS 変わらなければ待たない
         # (ネクスト枠の読み違いで連鎖の途中に出現を検出することもあるので、すぐには終えない。段の間の点滅は約0.5秒)
@@ -1474,7 +1486,7 @@ class PlayerTracker:
         # 再現した連鎖の見込みより早く終わっても、次の組ぷよが出ていれば待たない
         if (
             self.chain_active
-            and not spawned
+            and not (spawned or (self.rival and self._spawned_in_chain))
             and self.chain_expected is not None
             and count_colored(settled[1:]) > count_colored(self.chain_expected.final[1:])
             and not self._landed_on_chain_result(settled)
@@ -1722,6 +1734,12 @@ class PlayerTracker:
         # 13段目は見えない(再現では13段目に残っても、記憶とずれることがある)ので12段目まで比べる
         same = all(settled[r][c] == final[r][c] for r in range(1, ROWS) for c in range(COLS) if final[r][c] != EMPTY)
         return same and count_colored(settled[1:]) - count_colored(final[1:]) <= 2
+
+    def _keep_watching_rival(self) -> None:
+        """相手の連鎖を次の組ぷよの出現で終わりにした後、終わりを待つ間に降ったおじゃまを取り込むまで、取り込み待ちを続ける。
+        再現した盤面にはおじゃまが入っていない(2026-12-30: 録画で、次の手番まで相手のおじゃま 4〜10個が抜けた)。"""
+        if self.rival:
+            self.settling = True
 
     def _take_in(self, snap: Snapshot, settled: list[list[str]], events: list[TrackerEvent], reason: str) -> None:
         self._spawned_in_chain = False

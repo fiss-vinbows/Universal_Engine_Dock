@@ -405,7 +405,7 @@ class AssistWorker(QtCore.QThread):
         self._think_pending = False  # turn_ready で思考できなかった(ネクスト未認識等)ので、認識が揃い次第やり直す
         self._last_form: str | None = None  # 前の手番で提案が最も近かった形(移行の表示用)
         self._running = True
-        self.trackers = {"self": PlayerTracker(), "enemy": PlayerTracker()}
+        self.trackers = {"self": PlayerTracker(), "enemy": PlayerTracker(rival=True)}
         self.mapper = ColorMapper()
         self._history_index = 0
         # 先読み: (期待する設置後の盤面, その盤面に対する提案)。提案を出した直後に
@@ -539,7 +539,7 @@ class AssistWorker(QtCore.QThread):
         self._self_fire_end = 0.0
         self._kept_replay = {"self": None, "enemy": None}
         self._think_submitted = 0.0
-        self.trackers = {"self": PlayerTracker(), "enemy": PlayerTracker()}
+        self.trackers = {"self": PlayerTracker(), "enemy": PlayerTracker(rival=True)}
         self.mapper = ColorMapper()
         self._precomputed = None
         self._precomputed_alt = None
@@ -1117,6 +1117,8 @@ class AssistWorker(QtCore.QThread):
             if prev is not None:
                 self._finish_chain_score(who, prev, "次の連鎖が始まった")
             label = "点数表示" if who == "self" else "相手の点数表示"
+            if event and who == "enemy":
+                self.trackers[who]._chain_scored_t = t
             if event == "step" and cs is not None and reading.step is not None:
                 a, b = reading.step
                 self._log(f"[{t:7.2f}s] {label}: {cs.steps}段目 {a}×{b}")

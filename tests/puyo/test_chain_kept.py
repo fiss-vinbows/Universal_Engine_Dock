@@ -9,7 +9,7 @@ from PySide6 import QtWidgets
 
 from tests.puyo.test_tracker import FPS, B, G, P, R, Y, Feeder, grid
 from uedock.games.puyo.engine.chain_sim import simulate_chain
-from uedock.games.puyo.engine.tracker import CHAIN_SCORE_WAIT_SECONDS, PlayerTracker, Snapshot
+from uedock.games.puyo.engine.tracker import CHAIN_SCORE_WAIT_SECONDS, PlayerTracker, Snapshot, count_puyos
 from uedock.games.puyo.worker import AssistWorker, ChainCount
 
 
@@ -43,6 +43,55 @@ class ChainKeptTest(unittest.TestCase):
                     spawns += [i for e in events if e.kind == "spawn"]
                 self.assertEqual(spawns, [30])
                 self.assertEqual((tr.turn, tr.next1, tr.next2), (93, *after))
+
+    def test_a_rival_chain_goes_on_until_the_next_pair(self) -> None:
+        """次の段を起こすぷよが出現マス(12段目の3列目)に落ちて読めない時も、1つの連鎖として数える。"""
+        full, mid = grid(["RRRRBY", "GYBYBY"]), grid(["GYBYBY"])
+        last = grid([".Y.Y.."])
+        fd = Feeder()
+        fd.tracker = PlayerTracker(rival=True)
+        fd.begin(full, (R, Y), (G, B), (Y, Y))
+        fd.tracker.settling = True
+        fd.tracker._await_spawn_after_chain = True
+        fd.feed(full, (G, B), (Y, Y), frames=10)
+        fd.feed(mid, (G, B), (Y, Y), frames=35)
+        fd.feed(last, (G, B), (Y, Y), frames=25)
+        fd.feed(last, (Y, Y), (R, G), frames=40)
+        kinds = fd.kinds()
+        self.assertEqual([kinds.count(k) for k in ("chain_start", "chain_step", "chain_end")], [1, 2, 1])
+        self.assertLess(kinds.index("spawn"), kinds.index("chain_end"))
+        self.assertEqual(count_puyos(fd.tracker.settled), 2)
+
+    def test_a_lost_rival_is_noticed_at_once(self) -> None:
+        """相手が負けて盤面が空になった時は待たない(次の試合への切り替えが遅れる)。"""
+        fd = Feeder()
+        fd.tracker = PlayerTracker(rival=True)
+        fd.begin(grid(["RRYYBB", "GGPPRR"]), (R, Y), (G, B), (Y, Y))
+        fd.tracker.settling = True
+        fd.tracker._await_spawn_after_chain = True
+        fd.feed(grid([]), (G, B), (Y, Y), seconds=0.6)
+        self.assertIn("all_clear_unconfirmed", fd.kinds())
+
+    def test_garbage_that_fell_on_the_rival_is_taken_in(self) -> None:
+        """終わりを待つ間に降ったおじゃまも、次の組ぷよが出た時の相手の盤面に入れる。"""
+        full = grid(["RRRRBY", "GYBYBY"])
+        fallen = [row[:] for row in simulate_chain(full).final]
+        for c in range(4):
+            fallen[max(r for r in range(13) if fallen[r][c] == "empty")][c] = "garbage"
+        fd = Feeder()
+        fd.tracker = PlayerTracker(rival=True)
+        fd.begin(full, (R, Y), (G, B), (Y, Y))
+        fd.tracker.settling = True
+        fd.tracker._await_spawn_after_chain = True
+        final = simulate_chain(full).final
+        fd.feed(full, (G, B), (Y, Y), pending=4, frames=10)
+        fd.feed(final, (G, B), (Y, Y), pending=4, frames=10)
+        fd.feed(final, (G, B), (Y, Y), pending=0, frames=10)
+        fd.feed(fallen, (G, B), (Y, Y), frames=5)
+        self.assertTrue(fd.tracker.chain_active)
+        fd.feed(fallen, (Y, Y), (R, G), frames=20)
+        self.assertFalse(fd.tracker.chain_active)
+        self.assertEqual(fd.tracker.settled[1:], fallen[1:])
 
     def _split_board(self) -> Feeder:
         """2連鎖の1段目が消えた後、盤面を一瞬空に読んだところまで流す(2026-12-27 の記録と同じ形)。"""
