@@ -60,6 +60,7 @@ ENTRIES: dict[str, str] = {
     '使っている版の番号と、GitHub のページを出します': 'Shows the version you are using and the GitHub page',
     'バージョン {}': 'Version {}',
     'ライセンス: GPL v3(同梱するもののライセンス文は licenses/ にあります)\n画面の部品に Qt と PySide6(LGPL v3)を使っています。Copyright (C) The Qt Company Ltd. and other contributors。LGPL v3 と GPL v3 の全文も licenses/ にあります。\n非公式のファンツールで、株式会社セガおよび The Tetris Company とは関係ありません。': 'License: GPL v3 (licenses of the bundled software are in licenses/)\nThe user interface uses Qt and PySide6 (LGPL v3). Copyright (C) The Qt Company Ltd. and other contributors. The full texts of LGPL v3 and GPL v3 are also in licenses/.\nThis is an unofficial fan-made tool and is not affiliated with SEGA or The Tetris Company.',
+    '全自動プラグインの配布ページ: <a href="{}">{}</a>': 'Full-auto plugin download page (in Japanese): <a href="{}">{}</a>',
     'GitHub を開く': 'Open GitHub',
     '新しい版を確かめる': 'Check for new versions',
     'GitHub のリリースのページをブラウザで開きます': 'Opens the GitHub releases page in your browser',

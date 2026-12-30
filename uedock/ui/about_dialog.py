@@ -1,4 +1,4 @@
-"""「バージョン情報」画面: 使っている版と、GitHub のページへのリンク。
+"""「バージョン情報」画面: 使っている版と、GitHub・全自動プラグインのページへのリンク。
 
 この画面は通信しない。リンクは押した時だけ、いつものブラウザで開く。
 起動した時に新しい版を調べるか(uedock/update_check.py)を、ここで切り替える。
@@ -10,7 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..paths import APP_NAME
 from ..update_check import load_enabled, save_enabled
-from ..version import GITHUB_URL, RELEASES_URL, VERSION
+from ..version import FULL_AUTO_URL, GITHUB_URL, RELEASES_URL, VERSION
 from .toggle_switch import ToggleSwitch
 
 
@@ -29,6 +29,10 @@ class AboutDialog(QtWidgets.QDialog):
         self.url_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
         self.url_label.linkActivated.connect(self._open)
         root.addWidget(self.url_label)
+        self.full_auto_label = QtWidgets.QLabel(f'全自動プラグインの配布ページ: <a href="{FULL_AUTO_URL}">{FULL_AUTO_URL}</a>')
+        self.full_auto_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.full_auto_label.linkActivated.connect(self._open)
+        root.addWidget(self.full_auto_label)
         self.update_switch = ToggleSwitch("起動した時に、新しい版があるかを調べる")
         self.update_switch.setToolTip("1日に1回まで、GitHub に最新の版の番号を問い合わせます。新しい版があればメイン画面に出します。\n"
                                       "ダウンロードや入れ替えはしません。切り替えは次に起動した時から効きます")

@@ -207,7 +207,7 @@ class MainWindowTest(unittest.TestCase):
 
     def test_about_shows_version_and_github(self) -> None:
         from uedock.ui import about_dialog
-        from uedock.version import GITHUB_URL, RELEASES_URL, VERSION
+        from uedock.version import FULL_AUTO_URL, GITHUB_URL, RELEASES_URL, VERSION
 
         window, _started = self.make()
         with patch.object(main_window, "AboutDialog") as shown:
@@ -220,11 +220,14 @@ class MainWindowTest(unittest.TestCase):
         for need in ("PySide6", "LGPL v3", "Copyright (C) The Qt Company Ltd.", "licenses/"):
             self.assertIn(need, texts, "Qt と PySide6 の表示が欠けている")
         self.assertIn(GITHUB_URL, dialog.url_label.text())
+        self.assertIn(FULL_AUTO_URL, dialog.full_auto_label.text())
         with patch.object(about_dialog.QtGui.QDesktopServices, "openUrl") as opened:
             dialog.github_btn.click()
             dialog.releases_btn.click()
             dialog.url_label.linkActivated.emit(GITHUB_URL)
-        self.assertEqual([c.args[0].toString() for c in opened.call_args_list], [GITHUB_URL, RELEASES_URL, GITHUB_URL])
+            dialog.full_auto_label.linkActivated.emit(FULL_AUTO_URL)
+        self.assertEqual([c.args[0].toString() for c in opened.call_args_list],
+                         [GITHUB_URL, RELEASES_URL, GITHUB_URL, FULL_AUTO_URL])
 
     def test_distribution_version_matches_the_screen(self) -> None:
         from tools.build_exe import check_version

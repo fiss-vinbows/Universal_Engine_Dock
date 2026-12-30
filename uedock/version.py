@@ -6,3 +6,4 @@
 VERSION = "0.2.0"
 GITHUB_URL = "https://github.com/fiss-vinbows/Universal_Engine_Dock"
 RELEASES_URL = GITHUB_URL + "/releases"
+FULL_AUTO_URL = "https://fiss-vinbows.jp/universal-engine-dock/"  # 全自動プラグイン(別に配っているもの)のページ
