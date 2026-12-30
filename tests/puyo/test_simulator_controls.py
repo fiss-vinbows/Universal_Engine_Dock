@@ -49,7 +49,7 @@ class ControlsTest(unittest.TestCase):
         from uedock.games.puyo.simulator.window import step_texts
 
         lines = step_texts(["rotate_cw", "move_right", "move_right"], controls.DEFAULT_BINDINGS)
-        self.assertEqual(lines, ["1. 右回転 (X)", "2. 右へ移動 (Right) ×2", "3. 置く (Down)"])
+        self.assertEqual(lines, ["右回転 (X)", "右へ移動 (Right) ×2", "置く (Down)"])
 
 
 class NextCountTest(unittest.TestCase):

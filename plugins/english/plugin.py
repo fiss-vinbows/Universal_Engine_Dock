@@ -131,6 +131,10 @@ EXTRA_ENTRIES: dict[str, str] = {
     "開幕テンプレ": "Opener template",
 }
 
+# ぷよの候補の文: 2文字並ぶ色(「緑緑」など)と、「・」でつないだ狙い
+_COLORS = {"赤": "red", "緑": "green", "青": "blue", "黄": "yellow"}
+PHRASES.update({a + b: f"{en_a}-{en_b}" for a, en_a in _COLORS.items() for b, en_b in _COLORS.items()})
+PHRASES.update({"速攻": "Quick attack", "催促": "Hurry", "→ 置く (": "→ Place (", "操作手順: 置く (": "Steps: Place ("})
 CATALOG = EnglishCatalog(entries={**ENTRIES, **EXTRA_ENTRIES}, phrases=PHRASES)
 
 PLUGIN = Plugin(

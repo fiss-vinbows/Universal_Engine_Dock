@@ -167,6 +167,20 @@ class EnglishPluginTest(unittest.TestCase):
         self.assertEqual(i18n.tr("エンジン: cold-clear-2"), "Engine: cold-clear-2")
         self.assertEqual(i18n.tr("最大REN: 3REN"), "Max REN: 3 REN")
 
+    def test_puyo_simulator_lines(self) -> None:
+        # 置き方の前に付く文字の位置が崩れない・日本語が残らない
+        i18n.set_language("en", self.lang.catalog, self.lang.word_break)
+        for ja, en in {
+            "<b>推奨: 1列目 縦置き(緑緑)</b>": "<b>Recommended: column 1 vertical (green-green)</b>",
+            "<b>推奨: 5列目緑・6列目黄</b>": "<b>Recommended: column 5 green / column 6 yellow</b>",
+            "候補2(速攻・本線が最大) 3列目 縦置き(緑下・黄上)": "Candidate 2 (Quick attack / Main chain is largest) column 3 vertical (green bottom / yellow top)",
+            "▶ 2 5列目緑・6列目黄\n      本線が最大": "▶ 2 col 5 green, col 6 yellow\n      Main chain is largest",
+            "   1 3列目 縦置き(緑下・黄上)\n      第一候補": "   1 col 3, green under yellow\n      Top candidate",
+            "参考: YamaNEKO 1列目 縦置き(赤下・青上)(構築)": "Reference: YamaNEKO column 1 vertical (red bottom / blue top) (Build)",
+            "操作手順: 右へ移動 (Right) ×2 → 置く (Down)": "Steps: Move right (Right) ×2 → Place (Down)",
+        }.items():
+            self.assertEqual(i18n.tr(ja), en)
+
     def test_every_key_is_still_in_the_source(self) -> None:
         # 訳の一覧の日本語は、ソースにある文言(f-string は値の所を {} にした形)。ソースの文言を変えたら訳も直す
         found: set[str] = set()

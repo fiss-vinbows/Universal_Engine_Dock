@@ -1,10 +1,9 @@
 """シミュレーションモードの練習ウィンドウ(PySide6)。
 
 支援モード(画像認識+オーバーレイ)とは別に、自前の盤面でぷよを置きながら ama の提案を見て練習する。
-見た目は テトリスの練習画面(education/window.py)に合わせている:
-- 上部に状態(手数・点数・連鎖)とキー割り当て
-- 中央に盤面(13段目を薄く表示)、右にネクスト・ネクネク・提示の切替・推奨と操作手順
-- 下部に「おじゃまを降らせる」「盤面編集」「ツモ順設定」「画像を保存」「一手戻す」「同一配列/別配列でリセット」
+見た目はテトリスのシミュレーター(education/window.py)に合わせ、UED のメイン画面の中(1280×720)に収める:
+- 上に1行の状態、左に候補・連鎖・発火した場合、中央に盤面(13段目を薄く表示)とネクスト・ネクネク
+- 右に推奨の文、「根拠」「設定」のタブ、戻す/リセット
 
 ゲームの規則と状態は rules.SimState が持ち、ここは描画と入力と ama の呼び出しだけを担当する。
 ama は別スレッド(AdvisorThread)で呼び、盤面が変わった後に届いた古い結果は捨てる。
@@ -70,9 +69,13 @@ class AdviceRequest:
 
 # 推奨を出す思考エンジン: (名前, 表示名)。ama は外した
 ENGINES: list[tuple[str, str]] = [("yamaneko", "YamaNEKO")]
-# 提示する候補の数と、候補の欄の幅
+# 検討で出す候補の数と、候補の欄の幅・候補1つの高さ(2行)
 CANDIDATE_COUNT = 3
-CANDIDATE_WIDTH = 360
+CANDIDATE_WIDTH = 236
+CANDIDATE_HEIGHT = 40
+ADVICE_MIN_HEIGHT = 88  # 推奨の文の高さ(手順の長さで下の欄が上下しないように先に取っておく)
+RIGHT_MIN_WIDTH = 600  # 右の欄の幅の下限
+HIDDEN_TEXT = "推奨を隠しています。「推奨」を表示にすると出ます。"
 
 
 def _initial_book_name() -> str:
@@ -314,6 +317,11 @@ class ToggleSwitch(QtWidgets.QAbstractButton):
         self.setFixedSize(200, 46)
         self.toggled.connect(lambda _v: self.update())
 
+    def set_title(self, title: str) -> None:
+        if title != self.title:
+            self.title = title
+            self.update()
+
     def paintEvent(self, _event: QtGui.QPaintEvent) -> None:  # noqa: N802
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
@@ -506,174 +514,26 @@ class SimulatorWindow(QtWidgets.QWidget):
         self._clock = QtCore.QElapsedTimer()
         self._clock.start()
 
-        # 上部: 状態とキー割り当て
         self.status_label = QtWidgets.QLabel()
-        self.status_label.setStyleSheet("font-size: 13px;")
-        self.keys_label = QtWidgets.QLabel()
-        self.keys_label.setWordWrap(True)
-        self.keys_label.setStyleSheet("color: gray;")
-
-        # 左: 連鎖・点数
-        left = QtWidgets.QVBoxLayout()
-        left.addWidget(QtWidgets.QLabel("連鎖"))
-        self.chain_label = QtWidgets.QLabel()
-        self.chain_label.setStyleSheet("font-weight: bold; font-size: 15px;")
-        self.chain_label.setWordWrap(True)
-        self.chain_label.setFixedWidth(170)
-        self.chain_label.setMinimumHeight(24)
-        left.addWidget(self.chain_label)
-        left.addSpacing(16)
-        left.addWidget(QtWidgets.QLabel("発火した場合"))
-        self.analysis_label = QtWidgets.QLabel()
-        self.analysis_label.setWordWrap(True)
-        self.analysis_label.setFixedWidth(170)
-        self.analysis_label.setMinimumHeight(60)
-        self.analysis_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
-        left.addWidget(self.analysis_label)
-        left.addStretch(1)
-
-        self.board_view = BoardView()
-
-        # 右: ネクスト・ネクネク・切替・推奨
-        right = QtWidgets.QVBoxLayout()
-        right.addWidget(QtWidgets.QLabel("NEXT"))
-        self.next_views = [PairView(1.0), PairView(0.75)]
-        for view in self.next_views:
-            right.addWidget(view)
-        right.addSpacing(12)
-        # ネクストの表示数。AI・定跡にも見えている分だけ渡す。隠しても右の欄の配置は動かさない
-        policy = self.next_views[1].sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.next_views[1].setSizePolicy(policy)
-        self.next_count_toggle = ToggleSwitch("ネクストの表示数", "1", "2")
-        self.next_count_toggle.setChecked(True)
-        self.next_count_toggle.toggled.connect(self._on_next_count_toggled)
-        right.addWidget(self.next_count_toggle)
-        self.show_toggle = ToggleSwitch("提示 (F3)", "非表示", "表示")
-        self.show_toggle.setChecked(True)
-        self.show_toggle.toggled.connect(lambda _v: self._refresh())
-        right.addWidget(self.show_toggle)
-        self.steps_toggle = ToggleSwitch("操作手順", "非表示", "表示")
-        self.steps_toggle.setChecked(True)
-        self.steps_toggle.toggled.connect(lambda _v: self._refresh())
-        right.addWidget(self.steps_toggle)
-        # 6手目までの定跡。最初は 1P で選んだ定跡を選んでおき、ここで切り替えられる(Universal Engine Dock 段階4)
-        right.addWidget(QtWidgets.QLabel("定跡 (1〜6手目)"))
-        self.book_combo = QtWidgets.QComboBox()
-        for label, name in _book_choices():
-            self.book_combo.addItem(label, name)
-        self.book_combo.setCurrentIndex(max(0, self.book_combo.findData(_initial_book_name())))
-        self.opening_book: OpeningBook | None = None
-        self.book_error = QtWidgets.QLabel()
-        self.book_error.setStyleSheet("color: #c0392b;")
-        self.book_error.setVisible(False)
-        self.book_combo.currentIndexChanged.connect(self._on_book_changed)
-        right.addWidget(self.book_combo)
-        right.addWidget(self.book_error)
-        self._load_selected_book()
-        # 実機の配ぷよ(65536通り)で配る。オンにすると YamaNEKO は配ぷよ読みで考える
-        self.haipuyo_toggle = ToggleSwitch("配ぷよ", "乱数", "実機の配ぷよ")
-        self.haipuyo_toggle.setChecked(False)
-        self.haipuyo_toggle.setEnabled(haipuyo_data_available())
-        self.haipuyo_toggle.toggled.connect(self._on_haipuyo_toggled)
-        right.addWidget(self.haipuyo_toggle)
-        right.addSpacing(8)
-        # 複数候補の列(一番右): 検討ボタンを押すと候補と根拠を出す。候補のボタンで盤面のドットと操作手順が変わる
-        # 根拠の文が長くても窓の高さが変わらないように、欄の中でスクロールする
-        candidates_page = QtWidgets.QWidget()
-        candidates_column = QtWidgets.QVBoxLayout(candidates_page)
-        candidates_column.setContentsMargins(0, 0, 0, 0)
-        self.candidate_scroll = QtWidgets.QScrollArea()
-        self.candidate_scroll.setWidgetResizable(True)
-        self.candidate_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        self.candidate_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.candidate_scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
-        self.candidate_scroll.setMinimumWidth(CANDIDATE_WIDTH + 24)
-        self.candidate_scroll.setWidget(candidates_page)
-        self.analyze_button = QtWidgets.QPushButton("検討")
-        self.analyze_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
-        self.analyze_button.setFixedWidth(CANDIDATE_WIDTH)
-        self.analyze_button.clicked.connect(self._analyze)
-        candidates_column.addWidget(self.analyze_button)
-        self.candidate_status = QtWidgets.QLabel()
-        self.candidate_status.setWordWrap(True)
-        self.candidate_status.setFixedWidth(CANDIDATE_WIDTH)
-        candidates_column.addWidget(self.candidate_status)
-        self.candidate_buttons: list[QtWidgets.QPushButton] = []
-        self.candidate_labels: list[QtWidgets.QLabel] = []
-        for i in range(CANDIDATE_COUNT):
-            btn = QtWidgets.QPushButton()
-            btn.setCheckable(True)
-            btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
-            btn.setStyleSheet("text-align: left; padding: 3px 6px;")
-            btn.setFixedWidth(CANDIDATE_WIDTH)
-            btn.clicked.connect(lambda _c=False, n=i: self._select_candidate(n))
-            label = QtWidgets.QLabel()
-            label.setWordWrap(True)
-            label.setFixedWidth(CANDIDATE_WIDTH)
-            label.setStyleSheet("font-size: 12px;")
-            candidates_column.addWidget(btn)
-            candidates_column.addWidget(label)
-            btn.hide()
-            label.hide()
-            self.candidate_buttons.append(btn)
-            self.candidate_labels.append(label)
-        candidates_column.addStretch(1)
-        self.advice_label = QtWidgets.QLabel()
-        self.advice_label.setWordWrap(True)
-        self.advice_label.setFixedWidth(220)
-        self.advice_label.setMinimumHeight(260)
-        self.advice_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
-        # 900px に収めるため左の欄へ
-        left.insertWidget(left.count() - 1, self.advice_label)
-        right.addStretch(1)
-
-        body = QtWidgets.QHBoxLayout()
-        body.addLayout(left)
-        body.addWidget(self.board_view, 0, QtCore.Qt.AlignmentFlag.AlignTop)
-        body.addSpacing(16)
-        body.addLayout(right)
-        body.addSpacing(16)
-        body.addWidget(self.candidate_scroll, 1)
-
-        # 下部: おじゃま・編集・保存、一手戻す・リセット
-        tools = QtWidgets.QHBoxLayout()
-        self.garbage_spin = QtWidgets.QSpinBox()
-        self.garbage_spin.setRange(1, 72)
-        self.garbage_spin.setValue(6)
-        self.garbage_spin.setSuffix(" 個")
-        tools.addWidget(self.garbage_spin)
-        for text, slot in (
-            ("おじゃまを降らせる", self._drop_garbage),
-            ("盤面編集", self._edit_board),
-            ("ツモ順設定", self._edit_pairs),
-            ("画像を保存", self._save_screenshot),
-            ("キーボードの割り当て", self._edit_keys),
-            ("コントローラーの割り当て", self._edit_pad),
-        ):
-            tools.addWidget(self._button(text, slot))
-        tools.addStretch(1)
-        resets = QtWidgets.QHBoxLayout()
-        resets.addWidget(self._button("一手戻す", self._undo))
-        resets.addWidget(self._button("同一配列でリセット", lambda: self._reset(True)))
-        resets.addStretch(1)
-        resets.addWidget(self._button("別配列でリセット", lambda: self._reset(False)))
-
-        layout = QtWidgets.QVBoxLayout(self)
-        top = QtWidgets.QHBoxLayout()
         self.back_btn = self._button("← 戻る", lambda _checked=False: self.back_requested.emit())
         self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
         title = QtWidgets.QLabel("ぷよのシミュレーター")
         title.setStyleSheet("font-weight: bold;")
+        top = QtWidgets.QHBoxLayout()
         top.addWidget(self.back_btn)
         top.addWidget(title)
         top.addStretch(1)
         top.addWidget(self.status_label)
+
+        self.board_view = BoardView()
+        body = QtWidgets.QHBoxLayout()
+        body.addLayout(self._build_left_column())
+        body.addWidget(self.board_view, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        body.addLayout(self._build_next_column())
+        body.addLayout(self._build_right_column(), 1)
+        layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(top)
-        layout.addWidget(self.keys_label)
-        layout.addLayout(body)
-        layout.addLayout(tools)
-        layout.addLayout(resets)
+        layout.addLayout(body, 1)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
         self._poll_timer = QtCore.QTimer(self)
         self._poll_timer.timeout.connect(self._poll_inputs)
@@ -686,6 +546,185 @@ class SimulatorWindow(QtWidgets.QWidget):
         btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
         btn.clicked.connect(slot)
         return btn
+
+    # ---- 画面の組み立て ----
+    def _build_left_column(self) -> QtWidgets.QVBoxLayout:
+        """検討の候補、直前の連鎖、発火した場合の連鎖。"""
+        box = QtWidgets.QVBoxLayout()
+        self.candidate_title = QtWidgets.QLabel()
+        self.analyze_button = self._button("検討", self._analyze)
+        self.candidate_status = QtWidgets.QLabel()
+        self.candidate_status.setWordWrap(True)
+        self.candidate_status.setMinimumHeight(34)  # 2行。文が変わっても候補の位置を動かさない
+        self.candidate_status.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        self.cycle_btn = self._button("次の候補", lambda: self._perform("next_candidate"))
+        for widget in (self.candidate_title, self.analyze_button, self.candidate_status, self.cycle_btn):
+            widget.setFixedWidth(CANDIDATE_WIDTH)
+        for widget in (self.candidate_title, self.analyze_button, self.candidate_status):
+            box.addWidget(widget)
+        # 候補のボタンで、盤面の置き場所と操作手順が変わる
+        buttons = QtWidgets.QVBoxLayout()
+        buttons.setSpacing(2)
+        self.candidate_buttons: list[QtWidgets.QPushButton] = []
+        for i in range(CANDIDATE_COUNT):
+            btn = self._button("", lambda _c=False, n=i: self._select_candidate(n))
+            btn.setCheckable(True)
+            btn.setFixedSize(CANDIDATE_WIDTH, CANDIDATE_HEIGHT)
+            btn.hide()
+            buttons.addWidget(btn)
+            self.candidate_buttons.append(btn)
+        box.addLayout(buttons)
+        box.addWidget(self.cycle_btn)
+        for widget in (self.candidate_title, self.analyze_button, self.cycle_btn, *self.candidate_buttons):
+            policy = widget.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)  # 出たり消えたりしても、下の欄を動かさない
+            widget.setSizePolicy(policy)
+        box.addSpacing(16)
+        box.addWidget(QtWidgets.QLabel("連鎖"))
+        self.chain_label = QtWidgets.QLabel()
+        self.chain_label.setStyleSheet("font-weight: bold; font-size: 15px;")
+        self.chain_label.setMinimumHeight(24)
+        box.addWidget(self.chain_label)
+        box.addSpacing(8)
+        box.addWidget(QtWidgets.QLabel("発火した場合"))
+        self.analysis_label = QtWidgets.QLabel()
+        self.analysis_label.setWordWrap(True)
+        self.analysis_label.setFixedWidth(CANDIDATE_WIDTH)
+        self.analysis_label.setMinimumHeight(40)
+        self.analysis_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        box.addWidget(self.analysis_label)
+        box.addStretch(1)
+        return box
+
+    def _build_next_column(self) -> QtWidgets.QVBoxLayout:
+        box = QtWidgets.QVBoxLayout()
+        box.addWidget(QtWidgets.QLabel("NEXT"))
+        self.next_views = [PairView(1.0), PairView(0.75)]
+        for view in self.next_views:
+            box.addWidget(view)
+        box.addStretch(1)
+        return box
+
+    def _build_right_column(self) -> QtWidgets.QVBoxLayout:
+        """推奨の表示の切り替えと文、その下に「根拠」「設定」のタブと、戻す・リセット。"""
+        # 推奨(盤面の置き場所・文・候補・根拠)の表示/非表示
+        self.show_toggle = ToggleSwitch("推奨", "非表示", "表示")
+        self.show_toggle.setChecked(True)
+        self.show_toggle.toggled.connect(lambda _v: self._refresh())
+        self.advice_label = QtWidgets.QLabel()
+        self.advice_label.setWordWrap(True)
+        self.advice_label.setMinimumHeight(ADVICE_MIN_HEIGHT)
+        self.advice_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        head = QtWidgets.QHBoxLayout()
+        head.addWidget(self.show_toggle, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.advice_label, 1)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setMinimumWidth(RIGHT_MIN_WIDTH)
+        self.tabs.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.tabs.tabBar().setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
+        self.tabs.addTab(self._build_reason_tab(), "根拠")
+        self.tabs.addTab(self._build_settings_tab(), "設定")
+        self.tabs.currentChanged.connect(lambda _i: self.setFocus())  # 「設定」の入力欄にキーを取られたままにしない
+
+        self.undo_btn = self._button("一手戻す", self._undo)
+        self.reset_same_btn = self._button("同一配列でリセット", lambda: self._reset(True))
+        self.reset_new_btn = self._button("別配列でリセット", lambda: self._reset(False))
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addWidget(self.undo_btn)
+        buttons.addWidget(self.reset_same_btn)
+        buttons.addStretch(1)  # 同一配列と別配列のリセットは誤操作しにくいよう間を空ける
+        buttons.addWidget(self.reset_new_btn)
+        box = QtWidgets.QVBoxLayout()
+        box.addLayout(head)
+        box.addWidget(self.tabs, 1)
+        box.addLayout(buttons)
+        return box
+
+    def _build_reason_tab(self) -> QtWidgets.QWidget:
+        """検討の候補ごとの根拠。文が長くても窓の高さが変わらないように、中でスクロールする。"""
+        page = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(page)
+        self.reason_status = QtWidgets.QLabel()
+        self.reason_status.setWordWrap(True)
+        self.reason_status.setStyleSheet("color: gray;")
+        box.addWidget(self.reason_status)
+        self.candidate_heads: list[QtWidgets.QLabel] = []
+        self.candidate_labels: list[QtWidgets.QLabel] = []
+        for _ in range(CANDIDATE_COUNT):
+            head, label = QtWidgets.QLabel(), QtWidgets.QLabel()
+            for widget in (head, label):
+                widget.setWordWrap(True)
+                widget.hide()
+                box.addWidget(widget)
+            label.setContentsMargins(0, 0, 0, 12)
+            self.candidate_heads.append(head)
+            self.candidate_labels.append(label)
+        box.addStretch(1)
+        self.candidate_scroll = QtWidgets.QScrollArea()
+        self.candidate_scroll.setWidgetResizable(True)
+        self.candidate_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.candidate_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.candidate_scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
+        self.candidate_scroll.setWidget(page)
+        return self.candidate_scroll
+
+    def _build_settings_tab(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(page)
+
+        def add_row(*widgets: QtWidgets.QWidget) -> None:
+            row = QtWidgets.QHBoxLayout()
+            for widget in widgets:
+                row.addWidget(widget)
+            row.addStretch(1)
+            box.addLayout(row)
+
+        self.steps_toggle = ToggleSwitch("操作手順", "非表示", "表示")
+        self.steps_toggle.setChecked(True)
+        self.steps_toggle.toggled.connect(lambda _v: self._refresh())
+        # ネクストの表示数。AI・定跡にも見えている分だけ渡す。隠しても配置は動かさない
+        policy = self.next_views[1].sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.next_views[1].setSizePolicy(policy)
+        self.next_count_toggle = ToggleSwitch("ネクストの表示数", "1", "2")
+        self.next_count_toggle.setChecked(True)
+        self.next_count_toggle.toggled.connect(self._on_next_count_toggled)
+        # 実機の配ぷよ(65536通り)で配る。オンにすると YamaNEKO は配ぷよ読みで考える
+        self.haipuyo_toggle = ToggleSwitch("配ぷよ", "乱数", "実機の配ぷよ")
+        self.haipuyo_toggle.setChecked(False)
+        self.haipuyo_toggle.setEnabled(haipuyo_data_available())
+        self.haipuyo_toggle.toggled.connect(self._on_haipuyo_toggled)
+        add_row(self.steps_toggle, self.next_count_toggle, self.haipuyo_toggle)
+        # 6手目までの定跡。最初は 1P で選んだ定跡を選んでおき、ここで切り替えられる
+        self.book_combo = QtWidgets.QComboBox()
+        for label, name in _book_choices():
+            self.book_combo.addItem(label, name)
+        self.book_combo.setCurrentIndex(max(0, self.book_combo.findData(_initial_book_name())))
+        self.book_combo.setMinimumWidth(200)
+        self.opening_book: OpeningBook | None = None
+        self.book_error = QtWidgets.QLabel()
+        self.book_error.setStyleSheet("color: #c0392b;")
+        self.book_error.setVisible(False)
+        self.book_combo.currentIndexChanged.connect(self._on_book_changed)
+        add_row(QtWidgets.QLabel("定跡 (1〜6手目)"), self.book_combo)
+        box.addWidget(self.book_error)
+        self._load_selected_book()
+        self.screenshot_btn = self._button("画像を保存", self._save_screenshot)
+        add_row(self._button("盤面編集", self._edit_board), self._button("ツモ順設定", self._edit_pairs), self.screenshot_btn)
+        self.garbage_spin = QtWidgets.QSpinBox()
+        self.garbage_spin.setRange(1, 72)
+        self.garbage_spin.setValue(6)
+        self.garbage_spin.setSuffix(" 個")
+        self.garbage_spin.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
+        add_row(self.garbage_spin, self._button("おじゃまを降らせる", self._drop_garbage))
+        add_row(self._button("キーボードの割り当て", self._edit_keys), self._button("コントローラーの割り当て", self._edit_pad))
+        self.keys_label = QtWidgets.QLabel()  # 今のキーの割り当て
+        self.keys_label.setWordWrap(True)
+        self.keys_label.setStyleSheet("color: gray;")
+        box.addWidget(self.keys_label)
+        box.addStretch(1)
+        return page
 
     # ---- 思考エンジン ----
     def _start_advisors(self) -> None:
@@ -785,12 +824,23 @@ class SimulatorWindow(QtWidgets.QWidget):
         self.candidates_error = error
         self._refresh()
 
-    def _refresh_candidates(self, show: bool) -> None:
+    def _refresh_candidates(self, playing: bool) -> None:
         """候補のボタンと根拠の文を今の結果に合わせる。"""
+        shown = self.show_toggle.isChecked()
+        show = shown and playing
         items = self.candidates.candidates if show and self.candidates is not None else []
-        self.analyze_button.setText("検討中…" if self.analyzing else "検討")
+        key = self.key_bindings.get("next_candidate", "")
+        self.candidate_title.setText(f"候補 ({key}で切替)" if key else "候補")
+        key = self.key_bindings.get("analyze", "")
+        self.analyze_button.setText("検討中…" if self.analyzing else f"検討 ({key})" if key else "検討")
         self.analyze_button.setEnabled(show and self.advice is not None and self.candidates is None and not self.analyzing)
-        if self.candidates_error:
+        self.cycle_btn.setEnabled(len(items) >= 2)
+        # 非表示の時は、候補をまとめて隠す(自力で練習する用)
+        for widget in (self.candidate_title, self.analyze_button, self.cycle_btn):
+            widget.setVisible(shown)
+        if not shown:
+            self.candidate_status.setText(f"<span style='color:gray'>{HIDDEN_TEXT}</span>")
+        elif self.candidates_error:
             self.candidate_status.setText(f"<span style='color:#ff6060'>{self.candidates_error}</span>")
         elif show and not items and not self.analyzing:
             self.candidate_status.setText("<span style='color:gray'>押すと、今の局面の候補と根拠を出します。</span>")
@@ -798,32 +848,45 @@ class SimulatorWindow(QtWidgets.QWidget):
             self.candidate_status.setText("<span style='color:gray'>読みの差が小さい手は、この1つだけです。</span>")
         else:
             self.candidate_status.setText("")
+        self.reason_status.setText(HIDDEN_TEXT if not shown else "検討中…" if self.analyzing else "「検討」を押すと、候補ごとの根拠がここに出ます。")
+        self.reason_status.setVisible(not items)
         pairs = self.state.upcoming(self._visible_pairs())
         next_pair = pairs[1] if len(pairs) >= 2 else None
         selected = self.selected_candidate
         if selected is None:
             selected = next((i for i, c in enumerate(items) if c.primary), 0)
-        for i, (btn, label) in enumerate(zip(self.candidate_buttons, self.candidate_labels)):
+        for i, (btn, head, label) in enumerate(zip(self.candidate_buttons, self.candidate_heads, self.candidate_labels)):
             if i < len(items):
-                btn.setText(candidate_text.title_text(i, items[i], pairs[0], self.candidates.early))
+                c, early = items[i], self.candidates.early
+                btn.setText(f"{'▶' if i == selected else '  '} {i + 1} {candidate_text.placement_text(c.x, c.rotation, pairs[0])}\n"
+                            f"      {candidate_text.aim_text(c, early)}")
                 btn.setChecked(i == selected)
-                label.setText("<br>".join(candidate_text.reason_lines(items[i], self.candidates, next_pair)))
-            btn.setVisible(i < len(items))
-            label.setVisible(i < len(items))
+                btn.setStyleSheet("text-align: left; padding: 0 2px;" + (" font-weight: bold;" if i == selected else ""))
+                head.setText(candidate_text.title_text(i, c, pairs[0], early))
+                head.setStyleSheet("font-weight: bold;" + (" color: #2a7fd0;" if i == selected else ""))
+                label.setText("<br>".join(candidate_text.reason_lines(c, self.candidates, next_pair)))
+            for widget in (btn, head, label):
+                widget.setVisible(i < len(items))
 
-    def _advice_lines(self) -> list[str]:
-        """第一候補の1行。"""
-        lines = []
-        for name, label in ENGINES:
-            a = self.advices[name]
-            if a is not None:
-                text = f"{a.x + 1}列目・子が{_rotation_ja(a.rotation)}({LABEL_TEXT_JA.get(a.label, a.label)})"
-            elif self.errors[name]:
-                text = f"<span style='color:#ff6060'>{self.errors[name]}</span>"
-            else:
-                text = "<span style='color:gray'>思考中…</span>"
-            lines.append(f"<b>{label}</b>: {text}")
-        return lines
+    def _advice_text(self) -> str:
+        """第一候補の1行(定跡の手を出している時の参考)。"""
+        a = self.advice
+        if a is None:
+            return self._waiting_text()
+        return f"{candidate_text.placement_text(a.x, a.rotation, self.state.current)}({LABEL_TEXT_JA.get(a.label, a.label)})"
+
+    def _waiting_text(self) -> str:
+        error = self.errors["yamaneko"]
+        return f"<span style='color:#ff6060'>{error}</span>" if error else "<span style='color:gray'>思考中…</span>"
+
+    def _step_text(self, target: set[tuple[tuple[int, int], str]]) -> list[str]:
+        """提案の2マスまでの手順の行(このシミュレーターの規則で探索。回し・クイックターンを含む)。出さない設定なら空。"""
+        if not self.steps_toggle.isChecked():
+            return []
+        actions = self.state.find_actions(target)
+        if actions is None:
+            return ["<span style='color:#ff6060'>今の位置からは届きません(一手戻すかやり直してください)</span>"]
+        return ["操作手順: " + " → ".join(step_texts(actions, self.key_bindings))]
 
     # ---- 表示 ----
     def _refresh(self) -> None:
@@ -835,7 +898,12 @@ class SimulatorWindow(QtWidgets.QWidget):
             + ("   全消しボーナスあり" if s.all_clear else "")
             + f"   コントローラー: {'接続中' if self.gamepad.connected() else '未接続'}"
         )
-        self.keys_label.setText(controls.bindings_help(self.key_bindings) + "  (割り当ては下のボタンで変更できます)")
+        keys = self.key_bindings
+        self.keys_label.setText(controls.bindings_help(keys))
+        self.show_toggle.set_title(f"推奨 ({keys['toggle_hints']})" if keys.get("toggle_hints") else "推奨")
+        for btn, action in ((self.undo_btn, "undo"), (self.reset_same_btn, "reset_same"), (self.reset_new_btn, "reset_new")):
+            name = controls.ACTIONS[action]
+            btn.setText(f"{name} ({keys[action]})" if keys.get(action) else name)
         last = s.last_chain
         self.chain_label.setText(f"{last.count}連鎖  {last.score:,}点" if last and last.count else "-")
         upcoming = s.upcoming(VISIBLE_PAIRS)
@@ -853,41 +921,36 @@ class SimulatorWindow(QtWidgets.QWidget):
         view.follow_up = []
         lines: list[str] = []
         book = self._book_move() if playing else None
-        self._refresh_candidates(self.show_toggle.isChecked() and playing)
+        self._refresh_candidates(playing)
         chosen = self._chosen_candidate()
         if self.show_toggle.isChecked() and playing:
+            pair, a = s.current, self.advice
             if chosen is not None:
                 # 利用者が選んだ候補(定跡・第一候補より優先する)
-                pair = s.current
                 cells = {(chosen.axis_cell, pair[0]), (chosen.child_cell, pair[1])}
                 view.suggestion = sorted(cells)
-                lines.extend(self._advice_lines())
-                if self.steps_toggle.isChecked():
-                    lines.append("操作手順(今の位置から):")
-                    lines.extend(self._step_lines(cells))
+                lines.append(f"<b>推奨: {candidate_text.placement_text(chosen.x, chosen.rotation, pair)}</b>")
+                lines.append(f"<span style='color:gray'>YamaNEKO(候補{self.selected_candidate + 1})</span>")
+                lines.extend(self._step_text(cells))
             elif book is not None:
                 # 定跡(YamaNEKO の6手目までの解析)どおりに進んでいる間は定跡の手を出す
                 view.suggestion = sorted(book.cells)
                 lines.append(f"<b>推奨: 定跡 {book.pattern} の{book.turn}手目</b>")
-                lines.append("判断: 定跡(YamaNEKO・6手目までの全通りの解析)")
-                if self.steps_toggle.isChecked():
-                    lines.append("操作手順(今の位置から):")
-                    lines.extend(self._step_lines(set(book.cells)))
-                lines.append("参考:")
-                lines.extend(self._advice_lines())
-            else:
-                lines.extend(self._advice_lines())
-                a = self.advice
-                if a is not None and self.candidates is not None:
+                lines.append("<span style='color:gray'>判断: 定跡(YamaNEKO・6手目までの全通りの解析)</span>")
+                lines.extend(self._step_text(set(book.cells)))
+                lines.append(f"参考: YamaNEKO {self._advice_text()}")
+            elif a is not None:
+                if self.candidates is not None:
                     chosen = next((c for c in self.candidates.candidates if c.primary), None)
-                if a is not None:
-                    pair = s.current
-                    view.suggestion = [(a.axis_cell, pair[0]), (a.child_cell, pair[1])]
-                    if a.form:
-                        lines.append(f"形: {FORM_TEXT_JA.get(a.form, a.form)}")
-                    if self.steps_toggle.isChecked():
-                        lines.append("操作手順(今の位置から):")
-                        lines.extend(self._step_lines({(a.axis_cell, pair[0]), (a.child_cell, pair[1])}))
+                cells = {(a.axis_cell, pair[0]), (a.child_cell, pair[1])}
+                view.suggestion = sorted(cells)
+                lines.append(f"<b>推奨: {candidate_text.placement_text(a.x, a.rotation, pair)}</b>")
+                lines.append(f"<span style='color:gray'>YamaNEKO({LABEL_TEXT_JA.get(a.label, a.label)})</span>")
+                if a.form:
+                    lines.append(f"形: {FORM_TEXT_JA.get(a.form, a.form)}")
+                lines.extend(self._step_text(cells))
+            else:
+                lines.append(f"<b>YamaNEKO</b>: {self._waiting_text()}")
         # 検討の候補を置いた後の、次の組の想定の置き場所を点で示す(定跡を出している時は候補と別の手なので出さない)
         upcoming = s.upcoming(self._visible_pairs())
         if chosen is not None and len(upcoming) >= 2 and self.show_toggle.isChecked() and playing:
@@ -920,13 +983,6 @@ class SimulatorWindow(QtWidgets.QWidget):
             return None
         s = self.state
         return self.opening_book.lookup(s.board, s.pairs[: s.turn + self._visible_pairs()], s.turn)
-
-    def _step_lines(self, target: set[tuple[tuple[int, int], str]]) -> list[str]:
-        """提案の2マスまでの手順(このシミュレーターの規則で探索。回し・クイックターンを含む)。"""
-        actions = self.state.find_actions(target)
-        if actions is None:
-            return ["<span style='color:#ff6060'>今の位置からは届きません(一手戻すかやり直してください)</span>"]
-        return step_texts(actions, self.key_bindings)
 
     # ---- 連鎖の演出 ----
     def _start_chain_animation(self) -> None:
@@ -1120,7 +1176,7 @@ class SimulatorWindow(QtWidgets.QWidget):
 
 
 def step_texts(actions: list[str], bindings: dict[str, str]) -> list[str]:
-    """操作列を「1. 右へ移動 (Right) ×2」のような番号付きの手順にする(同じ操作が続いたらまとめる)。
+    """操作列を「右へ移動 (Right) ×2」のような手順にする(同じ操作が続いたらまとめる)。
     最後に「置く」を足す。キー名は利用者の割り当てを使う。"""
     out: list[str] = []
     i = 0
@@ -1131,13 +1187,9 @@ def step_texts(actions: list[str], bindings: dict[str, str]) -> list[str]:
             j += 1
         key = bindings.get(actions[i]) or "未割り当て"
         count = f" ×{j - i}" if j - i > 1 else ""
-        out.append(f"{len(out) + 1}. {controls.ACTIONS[actions[i]]} ({key}){count}")
+        out.append(f"{controls.ACTIONS[actions[i]]} ({key}){count}")
         i = j
     return out
-
-
-def _rotation_ja(rotation: str) -> str:
-    return {"UP": "上", "RIGHT": "右", "DOWN": "下", "LEFT": "左"}.get(rotation, rotation)
 
 
 def _attack_text(attack) -> str:  # noqa: ANN001

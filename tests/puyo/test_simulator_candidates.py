@@ -216,6 +216,51 @@ class WindowTest(unittest.TestCase):
         finally:
             w.close()
 
+    def test_hiding_suggestions_hides_everything(self) -> None:
+        from uedock.games.puyo.simulator import window as sim
+
+        _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        w = sim.SimulatorWindow()
+        try:
+            w.advisors["yamaneko"].request = lambda _req: None
+            w._request_advice()
+            w._on_advice("yamaneko", w._request_id, _move(), "")
+            self.assertIn("推奨: 1列目 縦置き", w.advice_label.text())
+            self.assertIn("操作手順: ", w.advice_label.text())
+            raw = [_raw(x=0, r="UP", axis=[0, 0], child=[0, 1], primary=True), _raw(x=2, r="UP", axis=[2, 0], child=[2, 1])]
+            w._on_candidates(w._request_id, parse_candidates({"list": raw, "reads": 12}), "")
+            w._perform("next_candidate")
+            # 推奨の文と、左の候補・右の根拠の印は、選んだ候補のものになる
+            self.assertIn("推奨: 3列目 縦置き", w.advice_label.text())
+            self.assertIn("候補2", w.advice_label.text())
+            self.assertTrue(w.candidate_buttons[1].text().startswith("▶"))
+            self.assertTrue(w.candidate_labels[1].isVisibleTo(w.candidate_scroll))
+            w._perform("toggle_hints")
+            self.assertEqual((w.advice_label.text(), w.board_view.suggestion, w.board_view.follow_up), ("", [], []))
+            for widget in (*w.candidate_buttons, *w.candidate_heads, *w.candidate_labels, w.analyze_button, w.cycle_btn):
+                self.assertTrue(widget.isHidden())
+            self.assertIn("推奨を隠しています", w.reason_status.text())
+            w._perform("toggle_hints")
+            self.assertTrue(w.board_view.suggestion)
+        finally:
+            w.close()
+
+    def test_everything_fits_in_the_main_window(self) -> None:
+        from uedock.games.puyo.simulator import window as sim
+
+        _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        w = sim.SimulatorWindow()
+        try:
+            w.advice_label.setText("<br>".join(["定跡・根拠・手順"] * 7))
+            for label in w.candidate_labels:
+                label.setText("<br>".join(["根拠の文" * 20] * 8))
+                label.show()
+            w.layout().activate()
+            size = w.minimumSizeHint()
+            self.assertTrue(size.width() <= 1280 and size.height() <= 720, size)
+        finally:
+            w.close()
+
 
 if __name__ == "__main__":
     unittest.main()

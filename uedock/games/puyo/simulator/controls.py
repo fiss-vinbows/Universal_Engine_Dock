@@ -34,10 +34,10 @@ ACTIONS: dict[str, str] = {
     "undo": "一手戻す",
     "reset_same": "同一配列でリセット",
     "reset_new": "別配列でリセット",
-    "toggle_hints": "提示の表示/非表示",
+    "toggle_hints": "推奨の表示/非表示",
     "screenshot": "画像を保存",
     "analyze": "検討",
-    "next_candidate": "候補手の切り替え",
+    "next_candidate": "次の候補",
 }
 
 DEFAULT_BINDINGS: dict[str, str] = {
