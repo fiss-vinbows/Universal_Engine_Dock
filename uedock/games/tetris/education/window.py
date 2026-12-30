@@ -14,6 +14,7 @@ HOLD下の候補欄(ボタン・F2・コントローラーで循環切替、難�
 
 from __future__ import annotations
 
+import functools
 import random
 import uuid
 from datetime import datetime
@@ -660,8 +661,8 @@ class PracticeWindow(QtWidgets.QWidget):
         self.view_path = keybindings.VIEW_PATH
         self.view = keybindings.load_view(self.view_path)
         self.advisor.prefer_ai = self.view["prefer_ai"]
-        if advisor is None:  # テストで渡したAdvisor(FakeEngine等)はそのまま使う
-            self._apply_engine()
+        self._own_engine = advisor is None  # テストで渡したAdvisor(FakeEngine等)のエンジンはそのまま使う
+        self._engine_choice: dict | None = None  # 今のAIの指定(practice_engine の引数)
         self._apply_filters()
         self._last_advisor_status = ""
         self._last_pc_pending = (False, False, False)  # (パフェ探索中, 6-3積み計算中, 継続パフェ計算中)
@@ -718,9 +719,17 @@ class PracticeWindow(QtWidgets.QWidget):
 
     # ---- トグル ----
     # ---- AIのエンジン ----
-    def _apply_engine(self) -> None:
-        """シミュレーターのAIは常に同梱の KasugAI(別のエンジンへの切り替えは設けない)。"""
-        self.advisor.set_engine(practice_engine, AI_LABEL)
+    def _apply_engine(self, hidden: set[str]) -> None:
+        """シミュレーターのAIは常に同梱の KasugAI(別のエンジンへの切り替えは設けない)。
+
+        開幕TDをすべて外していればAIも定跡を目指さず、RENをすべて外していればAIも C4W を組まない。
+        エンジンには起動する時にしか伝えられないので、変わった時だけ起動し直す。
+        """
+        shown = {group for group, source_id, _label in self._filter_items() if source_id not in hidden}
+        choice = {"templates": "開幕TD" in shown, "c4w": "REN" in shown}
+        if self._own_engine and choice != self._engine_choice:
+            self._engine_choice = choice
+            self.advisor.set_engine(functools.partial(practice_engine, **choice), AI_LABEL)
 
     def _refresh_toggles(self, show: bool) -> None:
         keys = self.bindings
@@ -858,6 +867,7 @@ class PracticeWindow(QtWidgets.QWidget):
             check.setChecked(source_id not in hidden)
         self._syncing_filters = False
         self.advisor.set_hidden(hidden)
+        self._apply_engine(hidden)
 
     # ---- 候補欄 ----
     def _choose_candidate(self, source_id: str) -> None:

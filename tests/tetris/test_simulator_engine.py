@@ -38,10 +38,12 @@ class _FakeClient(FakeEngine):
     """ColdClearClientの代わり。どのエンジンで起動されたかを記録する。"""
 
     created: list = []
+    openings: list = []
 
     def __init__(self, engine=None, opening=None) -> None:
         super().__init__()
         _FakeClient.created.append(engine)
+        _FakeClient.openings.append(opening)
 
 
 class TestAdvisorSetEngine(unittest.TestCase):
@@ -64,7 +66,7 @@ class TestSimulatorEngineSwitch(unittest.TestCase):
     def setUp(self) -> None:
         isolation.reset()
         plugin_loader._current = None  # プラグインを読み直させる
-        _FakeClient.created = []
+        _FakeClient.created, _FakeClient.openings = [], []
         self.patcher = patch.object(cold_clear_client, "ColdClearClient", _FakeClient)
         self.patcher.start()
 
@@ -116,6 +118,41 @@ class TestSimulatorEngineSwitch(unittest.TestCase):
             self.assertIsNone(_FakeClient.created[-1], "別のエンジンで起動している")
         finally:
             window.close()
+
+    def test_ai_follows_the_candidate_settings(self) -> None:
+        # 開幕TDをすべて外せばAIも定跡を目指さず、RENをすべて外せばAIも C4W を組まない
+        window = self._window()
+        groups: dict[str, list[str]] = {}
+        for group, source_id, _label in window._filter_items():
+            groups.setdefault(group, []).append(source_id)
+        try:
+            self.assertIn(_FakeClient.openings[-1], ("td", "plain"))
+            first, *rest = groups["開幕TD"]
+            engine = window.advisor._engine
+            window.filter_checks[first].setChecked(False)
+            self.assertIs(window.advisor._engine, engine, "まだ使うテンプレがあるのに、エンジンを起動し直した")
+            for source_id in rest:
+                window.filter_checks[source_id].setChecked(False)
+            self.assertTrue(engine.closed)
+            self.assertIsNot(window.advisor._engine, engine)
+            self.assertEqual(_FakeClient.openings[-1], "plain")
+            for source_id in groups["REN"]:
+                window.filter_checks[source_id].setChecked(False)
+            self.assertEqual(_FakeClient.openings[-1], "plain+no_mid_c4w")
+            for _ in range(20):  # 配列を替えて起動し直しても同じ
+                window.perform("reset_new")
+            self.assertEqual(set(_FakeClient.openings[-20:]), {"plain+no_mid_c4w"})
+        finally:
+            window.close()
+        # 次に開いた時も、保存した設定に合わせて起動する
+        _FakeClient.openings = []
+        again = self._window()
+        try:
+            self.assertEqual(set(_FakeClient.openings), {"plain+no_mid_c4w"})
+            again._set_all_filters(True)
+            self.assertIn(_FakeClient.openings[-1], ("td", "plain"))
+        finally:
+            again.close()
 
 
 if __name__ == "__main__":

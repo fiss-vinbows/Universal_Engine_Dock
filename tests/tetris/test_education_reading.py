@@ -447,7 +447,11 @@ class AdvisorReadingTest(unittest.TestCase):
 
         with patch.object(cold_clear_client, "ColdClearClient", Client):
             started = [practice_engine() for _ in range(60)]
+            no_td = {practice_engine(templates=False).opening for _ in range(60)}
+            no_c4w = {practice_engine(c4w=False).opening for _ in range(60)}
         self.assertEqual({e.opening for e in started}, {"td", "plain"})
+        self.assertEqual(no_td, {"plain"}, "定跡を使わない指定なのに、目指すことがある")
+        self.assertEqual(no_c4w, {"td+no_mid_c4w", "plain+no_mid_c4w"})
         for e in started:
             self.assertEqual((e.twin().engine, e.twin().opening, e.twin().extra_args), (e.engine, e.opening, e.extra_args))
 

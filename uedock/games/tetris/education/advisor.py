@@ -1753,15 +1753,17 @@ class Advisor:
         self.status = f"AIを使えません: {exc}"
 
 
-def practice_engine():  # noqa: ANN201
+def practice_engine(templates: bool = True, c4w: bool = True):  # noqa: ANN201
     """練習に使う同梱の KasugAI を起動する。
 
-    開幕に TD系の定跡を目指すか素の状態で打つかは、エンジンの既定と同じく半々で選ぶ。エンジンに選ばせず
-    ここで選ぶのは、読み筋用にもう1つ起動するエンジン(ColdClearClient.twin)と作戦をそろえるため。
+    templates: 開幕に TD系の定跡を目指してよいか。よければ、目指すか素の状態で打つかをエンジンの既定と同じく半々で選ぶ。
+    エンジンに選ばせずここで選ぶのは、読み筋用にもう1つ起動するエンジン(ColdClearClient.twin)と作戦をそろえるため。
+    c4w: 中盤に C4W(4列RENの積み込み)を組んでよいか。
     """
     from uedock.games.tetris.engine.cold_clear_client import ColdClearClient
 
-    return ColdClearClient(None, opening=random.choice(("td", "plain")))  # None は同梱の KasugAI
+    opening = random.choice(("td", "plain")) if templates else "plain"
+    return ColdClearClient(None, opening=opening if c4w else f"{opening}+no_mid_c4w")  # None は同梱の KasugAI
 
 
 def _close_quietly(engine) -> None:
