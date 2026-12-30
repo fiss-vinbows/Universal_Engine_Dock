@@ -188,6 +188,18 @@ class ShownReplayTest(unittest.TestCase):
         self.assertEqual(self._refine(low, []), (8, 23_440, True))
         self.assertEqual(self._refine(None, [40]), (2, 360, True))
 
+    def test_the_first_answer_is_shown_again_at_once(self) -> None:
+        """2026-12-30 の記録: 10連鎖 → 誤った 11連鎖 → 10連鎖に戻ったのに、11連鎖を出し続けた。"""
+        self.worker._first_replay["self"] = self.high
+        higher = NS(steps=9, score=30_000, step_totals=(100, 420, 30_000))
+        self.assertEqual(self._refine(higher, [100]), (9, 30_000, True))
+        self.assertEqual(self._refine(self.high, [100, 420]), (8, 23_440, True))
+
+    def test_a_lower_score_with_the_same_steps_is_shown_at_once(self) -> None:
+        """2026-12-30 の記録: 4連鎖 4,330点を、正しい 4連鎖 3,800点に直すのが 4秒遅れた。"""
+        lower = NS(steps=8, score=22_000, step_totals=(100, 420, 22_000))
+        self.assertEqual(self._refine(lower, [100]), (8, 22_000, True))
+
     def test_a_higher_answer_is_shown_at_once(self) -> None:
         higher = NS(steps=9, score=30_000, step_totals=(100, 420, 30_000))
         self.assertEqual(self._refine(higher, [100]), (9, 30_000, True))
