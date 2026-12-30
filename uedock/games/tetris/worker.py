@@ -27,6 +27,7 @@ import ctypes
 import json
 import math
 import itertools
+import random
 import shutil
 import statistics
 import sys
@@ -2754,6 +2755,7 @@ class AssistWorker(QtCore.QThread):
         dpc_enabled: bool = True,
         template_full_plan: bool = False,
         excluded_templates: frozenset[str] = frozenset(),
+        opener_rng: random.Random | None = None,
         separate_recognition: bool = False,
         side: str = "1p",
     ) -> None:
@@ -2781,6 +2783,7 @@ class AssistWorker(QtCore.QThread):
         # template_full_plan: テンプレの間は表示手数(plan_depth)に関係なく図の残りの手をすべて表示する
         self._template_full_plan = template_full_plan
         self._excluded_templates = excluded_templates
+        self._opener_rng = opener_rng  # 組める開幕テンプレが複数ある時に選ぶ(None なら並び順が先のもの)
         self._opener_tdtd = False  # 進めているテンプレがTDTD(袋がずれたまま)で始めたものか
         self._pc_odds_first = pc_odds_first
         self._pc_odds_search_func = best_odds_move  # 計算の関数(テストでは差し替える)
@@ -4805,7 +4808,7 @@ class AssistWorker(QtCore.QThread):
                     return
                 template, form, steps = chosen
             else:
-                chosen = choose_opener(sequence, hold, matched_cells, excluded=self._excluded_templates)
+                chosen = choose_opener(sequence, hold, matched_cells, excluded=self._excluded_templates, rng=self._opener_rng)
                 if chosen is None:
                     if self._opener_declined_sequence != sequence:
                         self._opener_declined_sequence = sequence

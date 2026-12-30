@@ -20,6 +20,7 @@ Tスピンを打つ図などは、すべてこの「既存ブロックの一致�
 from __future__ import annotations
 
 import itertools
+import random
 import time
 from dataclasses import dataclass, replace
 
@@ -298,7 +299,7 @@ OPENER_TEMPLATES: tuple[OpenerTemplate, ...] = _build_templates()
 # 教育モードだけで使うテンプレ(開幕パフェ積み・DPC)。画像認識側の選択には使わない。
 EDUCATION_TEMPLATES: tuple[OpenerTemplate, ...] = _build_templates(EDUCATION_SOURCE_FORMS)
 # TDTD向けに集めたTD系テンプレ(opener_data_td.py)。シミュレーターとTDTDで使い、
-# 支援モードの対局開始時のテンプレ選び(choose_opener)には入れない(従来の選択を変えない)
+# 支援モードの対局開始時のテンプレ選びには、choose_opener に rng を渡した時だけ入る
 TD_EXTRA_TEMPLATES: tuple[OpenerTemplate, ...] = _build_templates(TD_EXTRA_SOURCE_FORMS)
 # 種3の中あけRENを積む練習(opener_data_ren.py)。シミュレーターだけで使う
 REN_TEMPLATES: tuple[OpenerTemplate, ...] = _build_templates(REN_SOURCE_FORMS)
@@ -889,17 +890,26 @@ def choose_opener(
     hold: str | None = None,
     board_cells: set[tuple[int, int]] | None = None,
     excluded: frozenset[str] = frozenset(),
+    rng: random.Random | None = None,
 ) -> tuple[OpenerTemplate, OpenerForm, list[OpenerStep]] | None:
-    """組めるテンプレを探し、最初に見つかったものと図・手順を返す(既定は空の盤面)。
+    """組めるテンプレを探し、図・手順を返す(既定は空の盤面)。
 
     excluded: 使わないテンプレの名前(支援モードの設定画面で非表示にしたもの)。
+    rng: 渡すと、回転入れの数が同じテンプレの中から無作為に選び、設定画面の「開幕TD」に並ぶ
+    TD_EXTRA_TEMPLATES も候補に入れる。並び順が先のものを選ぶと、先頭の迷走砲が約8割になり、
+    TD_EXTRA_TEMPLATES だけをオンにしても開幕には一度も出なかった。渡さなければ並び順が先のもの。
     """
     cells = board_cells if board_cells is not None else set()
     # 1巡目はソフトドロップ(回転入れ)を極力避ける。
     # ハードドロップだけで組めるテンプレがあればそれを選び(並び順が先のもの)、
     # どれも回転入れが要る場合だけ、回転入れの最も少ないテンプレを選ぶ。
     best: tuple[int, OpenerTemplate, OpenerForm, list[OpenerStep]] | None = None
-    for template in OPENER_TEMPLATES:
+    templates = list(OPENER_TEMPLATES)
+    if rng is not None:
+        templates += TD_EXTRA_TEMPLATES
+        rng.shuffle(templates)
+        templates.sort(key=lambda t: t.name_ja == "オリーブ積み")  # 本来は TDTD 用なので、ほかに組める物が無い時だけ
+    for template in templates:
         if template.name_ja in excluded:
             continue
         template = _assist_template(template)

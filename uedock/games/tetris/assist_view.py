@@ -9,6 +9,7 @@ REN・6-3積み・開幕パフェ積みは支援モードにまだ提示の仕�
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
@@ -84,6 +85,7 @@ def worker_options(settings: dict[str, bool]) -> dict:
         "tdtd_mode": ("first" if settings["tdtd_first"] else "fallback") if tdtd else "off",
         "dpc_enabled": is_shown(settings, DPC_TEMPLATE_NAME),
         "excluded_templates": frozenset(name for name in td_template_names() if not is_shown(settings, name)),
+        "opener_rng": random.Random(),  # 開幕テンプレを、組める物の中から偏りなく選ぶ
         "plan_depth": settings["plan_depth"],
         "template_full_plan": settings["template_full_plan"],
     }

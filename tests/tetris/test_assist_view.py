@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import sys
+import random
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -35,6 +37,7 @@ class TestAssistViewSettings(unittest.TestCase):
     def test_defaults_match_previous_launcher(self) -> None:
         # 以前の起動画面の既定(テンプレあり・継続パフェあり・DPC優先でTDTD)と同じ
         options = assist_view.worker_options(assist_view.load_assist_view())
+        self.assertIsInstance(options.pop("opener_rng"), random.Random)  # 開幕テンプレは偏りなく選ぶ
         self.assertEqual(options, {
             "opener_enabled": True, "pc_odds_enabled": True, "pc_odds_first": False,
             "tdtd_mode": "fallback", "dpc_enabled": True, "excluded_templates": frozenset(),
@@ -92,6 +95,18 @@ class TestExcludedTemplates(unittest.TestCase):
         name = choose_opener(list("ILSTZOJ"))[0].name_ja
         chosen = choose_opener(list("ILSTZOJ"), excluded=frozenset({name}))
         self.assertTrue(chosen is None or chosen[0].name_ja != name)
+
+    def test_rng_spreads_the_choice_over_the_shown_templates(self) -> None:
+        # 並び順が先の物を選ぶと、1つのテンプレばかり出る
+        rng = random.Random(1)
+        names = Counter(choose_opener(list("ILSTZOJ"), rng=rng)[0].name_ja for _ in range(200))
+        self.assertGreater(len(names), 4)
+        self.assertLess(max(names.values()), 100)
+        self.assertNotIn("オリーブ積み", names)
+
+    def test_rng_offers_a_shown_extra_template_and_respects_excluded(self) -> None:
+        excluded = frozenset(assist_view.td_template_names()) - {"くろみつ砲"}
+        self.assertEqual(choose_opener(list("ILSTZOJ"), excluded=excluded, rng=random.Random(1))[0].name_ja, "くろみつ砲")
 
     def test_choose_tdtd_skips_excluded(self) -> None:
         sequence = known_sequence("T", AFTER_PC_NEXT, None, 21)
