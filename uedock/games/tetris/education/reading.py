@@ -60,6 +60,11 @@ class LineStep:
         return next((key for key in ("TST", "TSD", "TSS", "テトリス") if name.startswith(key)), None)
 
     @property
+    def t_spin(self) -> bool:
+        """Tスピンで消した手か。"""
+        return (self.big or "").startswith("TS")
+
+    @property
     def attack(self) -> int:
         """大きな消しの火力(BtoB と REN の上乗せを除く)。"""
         return ATTACK.get(self.big or "", 0)

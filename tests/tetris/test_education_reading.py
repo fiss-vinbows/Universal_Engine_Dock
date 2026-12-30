@@ -6,6 +6,8 @@ import ast
 import os
 import random
 import re
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -18,11 +20,11 @@ from tests.test_i18n import load_english  # noqa: E402
 from uedock import i18n  # noqa: E402
 from uedock.games.tetris.education import keybindings  # noqa: E402
 from uedock.games.tetris.education import reading as R  # noqa: E402,N812
-from uedock.games.tetris.education.advisor import AI_ID, Advisor  # noqa: E402
+from uedock.games.tetris.education.advisor import AI_ID, MAX_THINK_SEC, Advisor, _Settle  # noqa: E402
 from uedock.games.tetris.education.rules import COLS, HIDDEN_ROWS, ROWS, GameState  # noqa: E402
 from uedock.games.tetris.education.window import READING_WIDTH, PracticeWindow  # noqa: E402
 from uedock.games.tetris.engine.cold_clear_client import ColdClearMove  # noqa: E402
-from uedock.games.tetris.engine.srs_reach import lock_positions  # noqa: E402
+from uedock.games.tetris.engine.srs_reach import lock_positions, perform_path  # noqa: E402
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 ROOT = Path(__file__).resolve().parents[2]
@@ -258,7 +260,7 @@ class ScriptedEngine:
 
     def poll_suggestion(self, _current):
         index = len(self.started) - self.replayed - 1
-        return self.answers[index] if index < len(self.answers) else None
+        return self.answers[index] if 0 <= index < len(self.answers) else None
 
     def close(self) -> None:
         self.closed = True
@@ -320,7 +322,9 @@ class AdvisorReadingTest(unittest.TestCase):
         self.assertTrue(reader.closed, "読み終えたのに動かし続けている")
         self.assertFalse(engine.closed)
         shown = [(len(r.steps), r.pending) for r in readings if r is not None]
-        self.assertEqual(sorted(set(shown)), [(n, n < 6) for n in range(1, 7)], "1手ずつ増えていない")
+        self.assertEqual(shown[-1], (6, False))
+        self.assertEqual(shown, sorted(shown), "読めた所までの表示が、途中で減っている")
+        self.assertGreater(shown[0][0], 1, "すぐ読み終わるはずなのに、1手ずつ出している")
         last = readings[-1]
         self.assertEqual([s.cells for s in last.steps][:4], [_flat("O", c).cells for c in (0, 2, 4, 6)])
         self.assertEqual(last.engine_aim, "積み込み / 形を整える")
@@ -473,6 +477,297 @@ class AdvisorReadingTest(unittest.TestCase):
         self.assertIsNone(advisor.reading(state), "前の手番の読み筋が残っている")
         _run(advisor, state, 11.0)
         self.assertEqual(engine.twins[1].started[:2], engine.started, "次の手番では、置いた手までの局面を渡し直す")
+
+
+class FollowLineTest(unittest.TestCase):
+    """大きな消し(TSD など)のある読み筋は、撃ち終えるまで、そのとおりに置いている間は出し続ける。"""
+
+    ROOF = _flat("O", 2, B - 2)
+    SIDE = _flat("O", 8, B - 2)
+
+    def _start(self, pieces: str = "OOTIOIOIOI", first: R.PlannedMove | None = None) -> tuple[GameState, ScriptedEngine, Advisor]:
+        """O を右端に置き、O で屋根を作り、T で TSD を撃つ読み筋を読み終えた所。"""
+        state = GameState(sequence=FixedSequence(pieces), practice_id=-1)
+        for i, row in enumerate(["##........", "###...####", "####.#####"]):
+            state.board[ROWS - 3 + i] = [None if ch == "." else "GARBAGE" for ch in row]
+        state._begin_turn(state._take_next())
+        engine = ScriptedEngine(self._answer(first or self.SIDE), line=[self._answer(self.ROOF), self._answer(TSD_T)])
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False, reading_enabled=True)
+        steps = _run(advisor, state)[-1].steps
+        self.assertEqual([s.big for s in steps], [None, None, "TSD"], "前提: 3手目が TSD の読み筋")
+        return state, engine, advisor
+
+    @staticmethod
+    def _answer(move: R.PlannedMove) -> ColdClearMove:
+        return ColdClearMove(
+            use_hold=False, piece=move.piece, landing_cells=[(r - HIDDEN_ROWS, c) for r, c in move.cells], nodes=0, nps=0.0,
+            placement={"spin": "full" if move.spin else "none"},
+        )
+
+    @staticmethod
+    def _place(state: GameState, step: R.LineStep) -> None:
+        if step.use_hold and not state.hold_used:
+            state.use_hold()
+        perform_path(state, tuple(op for op in step.path if op != "ホールド"))
+        state.hard_drop()
+
+    def test_the_rest_is_shown_at_once_until_the_tsd(self) -> None:
+        state, engine, advisor = self._start()
+        steps = advisor.reading(state).steps
+        for turn in (1, 2):
+            self._place(state, steps[turn - 1])
+            rec = advisor.update(state, now=10.0 * turn)  # 置いた後の最初の更新で、もう出ている
+            shown = advisor.reading(state)
+            self.assertEqual([(s.piece, s.cells, s.path) for s in shown.steps], [(s.piece, s.cells, s.path) for s in steps[turn:]])
+            self.assertEqual((shown.pending, shown.steps[0].number), (False, 1))
+            self.assertEqual((rec.piece, rec.cells, rec.steps), (steps[turn].piece, steps[turn].cells, steps[turn].path))
+            self.assertEqual((rec.source, advisor.status), (f"AI({advisor.ai_label}) TSDまであと{3 - turn}手", ""))
+            _run(advisor, state, 10.0 * turn)
+            self.assertIs(advisor.reading(state), shown, "続きを出した後に作り直している")
+        self.assertEqual(len(engine.twins), 1, "読み筋どおりなのに尋ね直した")
+        self.assertEqual(len(engine.started), 3, "定跡の進み具合を数えるエンジンには、どの手番の局面も渡す")
+        self._place(state, steps[2])
+        self.assertEqual(state.last_clear, "TSD(Tスピンダブル)")
+        advisor.update(state, now=40.0)
+        self.assertIsNone(advisor.reading(state), "撃ち終えたら考え直す")
+        self.assertEqual((len(engine.started), advisor.status), (4, "AIが考えています…"))
+
+    def test_another_place_is_thought_again_and_undo_returns(self) -> None:
+        state, _engine, advisor = self._start()
+        steps = advisor.reading(state).steps
+        state.hard_drop()  # 読み筋と違う場所(出現位置の真下)
+        advisor.update(state, now=10.0)
+        self.assertIsNone(advisor.reading(state))
+        self.assertEqual(advisor.status, "AIが考えています…")
+        state.undo()
+        advisor.update(state, now=11.0)
+        self.assertEqual([s.cells for s in advisor.reading(state).steps], [s.cells for s in steps])
+        # 戻した直後に別の場所へ置いた(間に更新が無く、手番の数は同じ)場合も、前の続きを出さない
+        self._place(state, steps[0])
+        advisor.update(state, now=12.0)
+        self.assertIsNotNone(advisor.reading(state))
+        state.undo()
+        state.hard_drop()
+        advisor.update(state, now=13.0)
+        self.assertIsNone(advisor.reading(state))
+
+    def test_garbage_ends_the_line(self) -> None:
+        state, _engine, advisor = self._start()
+        self._place(state, advisor.reading(state).steps[0])
+        advisor.update(state, now=10.0)
+        self.assertIsNotNone(advisor.reading(state))
+        state.add_garbage(1, random.Random(0))
+        advisor.update(state, now=11.0)
+        self.assertIsNone(advisor.reading(state), "盤面が変わったのに、前の座標で続けている")
+
+    def test_hold_in_the_line(self) -> None:
+        # T を HOLD して O を2つ置き、HOLD の T で撃つ。HOLD した所でも、HOLD の T を撃つ所でも作り直さない
+        state, engine, advisor = self._start("TOOIOIOIOI")
+        steps = advisor.reading(state).steps
+        self.assertEqual([s.use_hold for s in steps], [True, False, True])
+        state.use_hold()
+        rec = advisor.update(state, now=10.0)
+        self.assertEqual((rec.use_hold, rec.cells), (False, steps[0].cells))
+        for turn, step in enumerate(steps):
+            shown = advisor.reading(state)
+            self.assertEqual([s.cells for s in shown.steps], [s.cells for s in steps[turn:]])
+            self._place(state, shown.steps[0])
+            advisor.update(state, now=20.0 + turn)
+        self.assertEqual(state.last_clear, "TSD(Tスピンダブル)")
+        self.assertEqual(len(engine.twins), 1)
+
+    def test_another_hold_is_thought_again(self) -> None:
+        state, _engine, advisor = self._start("OOTIOIOIOI")
+        self._place(state, advisor.reading(state).steps[0])
+        advisor.update(state, now=10.0)
+        state.use_hold()  # 屋根の O を HOLD して T を持った: 読み筋の順には置けない
+        advisor.update(state, now=11.0)
+        self.assertIsNone(advisor.reading(state))
+
+    def test_hiding_and_changing_the_engine(self) -> None:
+        state, _engine, advisor = self._start()
+        self._place(state, advisor.reading(state).steps[0])
+        advisor.update(state, now=10.0)
+        advisor.reading_enabled = False
+        self.assertIsNotNone(advisor.update(state, now=11.0))
+        self.assertIsNone(advisor.reading(state))
+        advisor.reading_enabled = True
+        advisor.update(state, now=12.0)
+        self.assertEqual(len(advisor.reading(state).steps), 2, "隠して出し直しても続きのまま")
+        advisor.set_engine(lambda: ScriptedEngine(line=[]), "別のエンジン")
+        advisor.update(state, now=13.0)
+        self.assertIsNone(advisor.reading(state), "前のエンジンの読み筋を、別のエンジンの物として出している")
+
+    def test_source_is_translated(self) -> None:
+        plugin = load_english().languages["en"]
+        self.addCleanup(i18n.set_language, i18n.JA)
+        i18n.set_language("en", plugin.catalog, plugin.word_break)
+        self.assertEqual(i18n.tr("AI(KasugAI) TSDまであと2手"), "AI (KasugAI): TSD in 2 move(s)")
+        self.assertEqual(i18n.tr("AI(KasugAI) テトリスまであと1手"), "AI (KasugAI): Tetris in 1 move(s)")
+
+
+class SettleTest(unittest.TestCase):
+    def test_decided_when_the_answer_stays_or_time_is_up(self) -> None:
+        a, b = _move(("O", 0, 0)), _move(("O", 2, 0))
+        settle = _Settle(0.0, 0.1)
+        self.assertFalse(settle.feed(0.05, None))
+        self.assertFalse(settle.feed(0.06, a))
+        self.assertFalse(settle.feed(0.12, b), "答えが変わったのに決めた")
+        self.assertFalse(settle.feed(0.2, b))
+        self.assertTrue(settle.feed(0.23, b))
+        self.assertIs(settle.move, b)
+        settle = _Settle(0.0, 0.1)
+        for i in range(1, 100):  # 変わり続けても、上限で決める
+            if settle.feed(i * 0.05, (a, b)[i % 2]):
+                break
+        self.assertAlmostEqual(i * 0.05, MAX_THINK_SEC)
+        self.assertFalse(_Settle(0.0, 0.1).feed(5.0, None), "答えが無いのに決めた")
+
+
+class RuleEngine:
+    """渡された操作ミノを、届く所のうち一番低い所(同じなら左)に置くエンジン。HOLD は使わない。"""
+
+    def __init__(self, gate: threading.Event | None = None) -> None:
+        self.gate = gate  # あれば、立つまで答えない(twin だけ)
+        self.asked: list[tuple] = []  # 尋ねられた(操作ミノ, NEXT...)
+        self.twins: list[RuleEngine] = []
+        self.closed = False
+        self.waits = False
+
+    def twin(self) -> RuleEngine:
+        engine = RuleEngine(self.gate)
+        engine.waits = self.gate is not None
+        self.twins.append(engine)
+        return engine
+
+    def start_thinking(self, board, current, hold, next_queue, disallow_hold=False) -> None:
+        self.asked.append((current, *next_queue))
+        self.cells = frozenset((r + HIDDEN_ROWS, c) for r, row in enumerate(board.grid) for c, v in enumerate(row) if v is not None)
+
+    def poll_suggestion(self, current):
+        if self.waits and not self.gate.is_set():
+            return None
+        spots = lock_positions(self.cells, current)[0]
+        cells = max(spots, key=lambda p: (sum(r for r, _c in p), -sum(c for _r, c in p)))
+        return ColdClearMove(use_hold=False, piece=current, landing_cells=[(r - HIDDEN_ROWS, c) for r, c in cells], nodes=0, nps=0.0,
+                             placement=None)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class ReadAheadTest(unittest.TestCase):
+    """推奨どおりに置いた後の読み筋を、次に来うるミノごとに先に読んでおく。"""
+
+    def _start(self, engine: RuleEngine, seed: int = 3) -> tuple[Advisor, GameState]:
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False, reading_enabled=True, prefetch_enabled=True)
+        self.addCleanup(advisor.close)
+        state = GameState.new(seed)
+        self.assertEqual(len(_run(advisor, state)[-1].steps), 6)
+        return advisor, state
+
+    @staticmethod
+    def _wait(advisor: Advisor) -> None:
+        limit = time.monotonic() + 20
+        while not all(line.done.is_set() for line in list(advisor._ahead.values())) and time.monotonic() < limit:
+            time.sleep(0.01)
+
+    def test_the_next_line_is_ready_when_the_piece_is_placed(self) -> None:
+        engine = RuleEngine()
+        advisor, state = self._start(engine)
+        for turn in range(1, 5):
+            self._wait(advisor)
+            started = len(engine.twins)
+            FollowLineTest._place(state, advisor.reading(state).steps[0])
+            advisor.update(state, now=100.0 * turn)  # 置いた後の最初の更新
+            shown = advisor.reading(state)
+            self.assertEqual((len(shown.steps), shown.pending, advisor.status), (6, False, ""))
+            fresh = Advisor(engine_factory=RuleEngine, opener_enabled=False, reading_enabled=True)
+            self.assertEqual([s.cells for s in _run(fresh, state)[-1].steps], [s.cells for s in shown.steps], "普通に読んだ時と違う")
+            _run(advisor, state, 100.0 * turn)
+            self.assertIs(advisor.reading(state), shown)
+            self._wait(advisor)
+            self.assertLessEqual(len(engine.twins) - started, 7, "もう読んである手番を、また読んでいる")
+        self.assertTrue(all(t.closed for t in engine.twins), "読み終えたエンジンが残っている")
+
+    def test_only_pieces_that_can_come_are_read(self) -> None:
+        # 7種1巡の2個目までしか見えていない時は、残りの種類だけを読む。実際に来るミノは見ない
+        peeked: list[int] = []
+
+        class Recorded(FixedSequence):
+            def peek(self, index: int) -> str:
+                peeked.append(index)
+                return super().peek(index)
+
+        engine = RuleEngine()
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False, reading_enabled=True, prefetch_enabled=True)
+        self.addCleanup(advisor.close)
+        state = GameState(sequence=Recorded("IOTSZJLIOTSZJL"), practice_id=-1)
+        state._begin_turn(state._take_next())
+        FollowLineTest._place(state, _run(advisor, state)[-1].steps[0])
+        state.hard_drop()
+        state.hard_drop()  # 操作ミノは S、見えているのは次の袋の IO まで
+        _run(advisor, state, 100.0)
+        self._wait(advisor)
+        self.assertEqual({key[2][-1] for key in advisor._ahead}, set("TSZJL"))
+        self.assertLessEqual(max(peeked), 8, "まだ見えていないミノを見た")
+
+    def test_unfinished_line_is_waited_for(self) -> None:
+        gate = threading.Event()
+        gate.set()
+        engine = RuleEngine(gate)
+        advisor, state = self._start(engine)
+        self._wait(advisor)
+        FollowLineTest._place(state, advisor.reading(state).steps[0])
+        gate.clear()  # ここからの先読みは終わらない
+        advisor.update(state, now=100.0)
+        FollowLineTest._place(state, advisor.reading(state).steps[0])
+        advisor.update(state, now=101.0)
+        self.assertIsNone(advisor.reading(state))
+        self.assertEqual(len(advisor._ahead), 1, "来なかったミノの分も読み続けている")
+        gate.set()
+        self._wait(advisor)
+        advisor.update(state, now=101.1)
+        self.assertEqual(len(advisor.reading(state).steps), 6)
+        self.assertEqual(advisor.status, "")
+
+    def test_another_place_cancels_the_reading_ahead(self) -> None:
+        gate = threading.Event()
+        gate.set()
+        engine = RuleEngine(gate)
+        advisor, state = self._start(engine)
+        self._wait(advisor)
+        lines = list(advisor._ahead.values())
+        state.hard_drop()  # 出現位置の真下(読み筋は左端)
+        advisor.update(state, now=100.0)
+        self.assertIsNone(advisor.reading(state), "違う場所に置いたのに、先読みを出した")
+        self.assertTrue(lines and all(line.cancel.is_set() for line in lines))
+        advisor.close()
+        self.assertEqual(advisor._ahead, {})
+
+    def test_failed_reading_ahead_falls_back(self) -> None:
+        engine = RuleEngine()
+        advisor, state = self._start(engine)
+        self._wait(advisor)
+        for line in advisor._ahead.values():
+            line.steps = ()  # 起動できなかった時など
+        FollowLineTest._place(state, advisor.reading(state).steps[0])
+        self.assertEqual(len(_run(advisor, state, 100.0)[-1].steps), 6, "先読みに失敗したら、置いた後に普通に読む")
+
+    def test_hold_keeps_what_was_read(self) -> None:
+        engine = RuleEngine()
+        advisor, state = self._start(engine)
+        self._wait(advisor)
+        keys = set(advisor._ahead)
+        state.use_hold()
+        advisor.update(state, now=100.0)
+        self.assertEqual(set(advisor._ahead), keys, "まだ置いていないのに、先読みを捨てた")
+
+    def test_not_used_when_off(self) -> None:
+        engine = RuleEngine()
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False, reading_enabled=True)
+        _run(advisor, GameState.new(3))
+        self.assertEqual((advisor._ahead, len(engine.twins)), ({}, 1))
 
 
 class ReadingWindowTest(unittest.TestCase):

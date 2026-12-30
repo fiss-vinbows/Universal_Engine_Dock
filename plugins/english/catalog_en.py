@@ -497,6 +497,7 @@ ENTRIES: dict[str, str] = {
     '探索中': 'Searching',
     '6-3積み(井戸: 左から{}列目)': '6-3 stacking (well: column {} from the left)',
     'この1手': 'This move',
+    'AI({}) {}まであと{}手': 'AI ({}): {} in {} move(s)',
     'テトリスパフェ(探索)': 'Tetris PC (search)',
     'パフェ(探索)': 'PC (search)',
     '{} あと{}手': '{}: {} moves left',
