@@ -61,10 +61,10 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "alice.toml", "kasugai/alice.toml"),
     (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
-    # tetris_c3.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
+    # tetris_c4.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
     *((WORK / "Puyo-YamaNEKO" / "weights" / name, f"yamaneko/weights/{name}")
-      for name in ("c4_free.json", "learned_remain_v1.json", "gtr_forms.json", "opening_book.json", "tetris_c3.json")),
+      for name in ("c4_free.json", "learned_remain_v1.json", "gtr_forms.json", "opening_book.json", "tetris_c4.json")),
 ]
 # 実行ファイルに入れる説明(エクスプローラーのプロパティに出る)
 ENGINE_DESCRIPTIONS = {
