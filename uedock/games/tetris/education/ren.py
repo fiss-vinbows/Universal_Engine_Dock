@@ -147,8 +147,16 @@ class RenGame:
         return len(self._turn_sequence()) > 1 + NEXT_VISIBLE
 
 
+ANALYSIS_WIDTH = 320  # AI解析の文の幅(px)
+
+
 class RenWindow(QtWidgets.QWidget):
-    """無限中あけRENの画面。盤面の描画・キー/コントローラー入力はシミュレーターと共通の部品を使う。"""
+    """無限中あけRENの画面。盤面の描画・キー/コントローラー入力はシミュレーターと共通の部品を使う。
+
+    メイン画面の中に入れて使う(1つの窓としても開ける)。中に入れた時は「戻る」ボタンが back_requested を出す。
+    """
+
+    back_requested = QtCore.Signal()
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent, QtCore.Qt.WindowType.Window)
@@ -176,7 +184,7 @@ class RenWindow(QtWidgets.QWidget):
         self.analysis_switch.toggled.connect(self._on_analysis_toggled)
         self.analysis_label = QtWidgets.QLabel()
         self.analysis_label.setWordWrap(True)
-        self.analysis_label.setFixedWidth(4 * CELL + 40)
+        self.analysis_label.setFixedWidth(ANALYSIS_WIDTH)
         self.analysis_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
         self._plan_key: tuple | None = None
         self._plan: RenPlan | None = None
@@ -192,14 +200,30 @@ class RenWindow(QtWidgets.QWidget):
         right.addWidget(QtWidgets.QLabel("NEXT"))
         for view in self.next_views:
             right.addWidget(view)
-        right.addSpacing(8)
-        right.addWidget(self.analysis_switch)
-        right.addWidget(self.analysis_label)
         right.addStretch(1)
+        analysis = QtWidgets.QVBoxLayout()
+        analysis.addWidget(self.analysis_switch)
+        analysis.addWidget(self.analysis_label)
+        analysis.addStretch(1)
         center = QtWidgets.QHBoxLayout()
+        center.addStretch(1)
         center.addLayout(left)
         center.addWidget(self.board_view)
         center.addLayout(right)
+        center.addSpacing(16)
+        center.addLayout(analysis)
+        center.addStretch(1)
+
+        top = QtWidgets.QHBoxLayout()
+        self.back_btn = QtWidgets.QPushButton("← 戻る")
+        self.back_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.back_btn.clicked.connect(lambda _checked=False: self.back_requested.emit())
+        self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
+        title = QtWidgets.QLabel("無限中あけREN")
+        title.setStyleSheet("font-weight: bold;")
+        top.addWidget(self.back_btn)
+        top.addWidget(title)
+        top.addStretch(1)
 
         buttons = QtWidgets.QHBoxLayout()
         self.shuffle_btn = QtWidgets.QPushButton("シャッフル(ミノ順・タネを変える)")
@@ -216,6 +240,7 @@ class RenWindow(QtWidgets.QWidget):
         buttons.insertStretch(2, 1)
 
         layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(top)
         layout.addLayout(center)
         layout.addLayout(buttons)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)

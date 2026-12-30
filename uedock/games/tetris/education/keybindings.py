@@ -33,7 +33,7 @@ ACTIONS: dict[str, str] = {
     "reset_new": "別配列でリセット",
     "cycle_candidate": "次の候補",
     "screenshot": "画像を保存",
-    "toggle_hints": "提示の表示/非表示",
+    "toggle_hints": "推奨の表示/非表示",
     "toggle_priority": "テンプレ優先/AI優先",
 }
 
@@ -136,7 +136,7 @@ def save_repeat(settings: dict[str, int], path: Path | None = None) -> None:
     path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-# ---- 表示の設定(提示の表示/非表示、テンプレ優先/AI優先) ----
+# ---- 表示の設定(推奨の表示/非表示、テンプレ優先/AI優先) ----
 # トグルで切り替え、次回も同じ状態で開く
 VIEW_PATH = config_dir() / "tetris_education_view.json"
 # ren_analysis: 無限中あけRENのAI解析 / show_reading: 読み筋(1手目から最終手まで)と狙いの根拠の欄

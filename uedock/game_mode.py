@@ -60,6 +60,8 @@ class SimulatorEntry:
 
     label: str  # ボタンの文字(「ぷよのシミュレーターを開く」など)
     open: Callable[["QtWidgets.QWidget | None"], "QtWidgets.QWidget"]  # ウィンドウを作って返す(表示は呼んだ側)
+    # メイン画面の中に切り替えて出すか。オンなら、open が返す画面は back_requested(メイン画面へ戻る合図)と back_btn を持つ
+    embedded: bool = False
 
 
 @dataclass(frozen=True)

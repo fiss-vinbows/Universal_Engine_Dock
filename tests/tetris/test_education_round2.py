@@ -575,7 +575,7 @@ class TestToggleSwitches(unittest.TestCase):
 
         window = PracticeWindow(seed=0, advisor=Advisor(engine_factory=FakeEngine))
         self.addCleanup(window.close)
-        for switch in (window.hints_btn, window.priority_btn, window.show_rec_check, window.show_steps_check):
+        for switch in (window.hints_btn, window.priority_btn, window.show_steps_check):
             self.assertIsInstance(switch, ToggleSwitch)
             self.assertEqual(switch.focusPolicy(), QtCore.Qt.FocusPolicy.NoFocus, "盤面のキー操作を奪う")
             switch.grab()  # 描画で例外が出ない

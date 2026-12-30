@@ -22,7 +22,7 @@ from uedock.games.tetris.education import keybindings  # noqa: E402
 from uedock.games.tetris.education import reading as R  # noqa: E402,N812
 from uedock.games.tetris.education.advisor import AI_ID, MAX_THINK_SEC, Advisor, _Settle  # noqa: E402
 from uedock.games.tetris.education.rules import COLS, HIDDEN_ROWS, ROWS, GameState  # noqa: E402
-from uedock.games.tetris.education.window import READING_WIDTH, PracticeWindow  # noqa: E402
+from uedock.games.tetris.education.window import FILTER_TAB, READING_TAB, SETTINGS_TAB, PracticeWindow  # noqa: E402
 from uedock.games.tetris.engine.cold_clear_client import ColdClearMove  # noqa: E402
 from uedock.games.tetris.engine.srs_reach import lock_positions, perform_path  # noqa: E402
 
@@ -803,33 +803,50 @@ class ReadingWindowTest(unittest.TestCase):
         self.assertIs(window.board_view.reading, window._last_reading)
         self.assertFalse(window.grab().isNull(), "番号つきの盤面を描けない")
 
-    def test_toggle_hides_the_panel_and_is_remembered(self) -> None:
-        window = self._window(ScriptedEngine())
-        self.assertFalse(window.reading_panel.isHidden())
-        window.show_reading_check.click()
+    def test_switch_hides_the_line_and_is_remembered(self) -> None:
+        window = self._window(ScriptedEngine(_move(("O", 0, 0)), line=[_move(("O", 2, 0))]))
         self.addCleanup(keybindings.save_view, dict(keybindings.DEFAULT_VIEW), window.view_path)
-        self.assertTrue(window.reading_panel.isHidden())
+        for tab in (FILTER_TAB, SETTINGS_TAB, READING_TAB):
+            window.tabs.setCurrentIndex(tab)
+            self.assertTrue(window.advisor.reading_enabled, "タブを替えただけで読み筋が止まった")
+        window.show_reading_check.click()
         self.assertFalse(window.advisor.reading_enabled, "隠しているのに計算している")
+        self.assertIsNone(window.board_view.reading)
+        self.assertIn("読み筋を隠しています", window.reading_panel.summary.text())
         self.assertFalse(keybindings.load_view(window.view_path)["show_reading"])
         window.show_reading_check.click()
-        self.assertFalse(window.reading_panel.isHidden())
-        window.perform("toggle_hints")
-        self.assertTrue(window.reading_panel.isHidden(), "提示を隠しても読み筋が残っている")
+        self.assertTrue(window.advisor.reading_enabled)
 
-    def test_window_width_follows_the_panel(self) -> None:
-        window = self._window(ScriptedEngine())
-        window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DontShowOnScreen)
-        window.show()
+    def test_hiding_suggestions_hides_everything(self) -> None:
+        engine = ScriptedEngine(_move(("O", 0, 0)), line=[_move(("O", 2, 0))])
+        window = self._window(engine)
+        engine.started.clear()
         self.addCleanup(keybindings.save_view, dict(keybindings.DEFAULT_VIEW), window.view_path)
-        window.resize(window.width() + 60, window.height())  # 利用者が広げた分は残す
-        wide = window.width()
-        for hide in (window.show_reading_check.click, lambda: window.perform("toggle_hints")):
-            hide()
-            _app.processEvents()
-            self.assertEqual(window.width(), wide - READING_WIDTH - window.center_row.spacing(), "隠した後に空きが残っている")
-            hide()
-            _app.processEvents()
-            self.assertEqual(window.width(), wide)
+        self._show(window, _practice("OOOOOI"))
+        self.assertIsNotNone(window.board_view.recommendation)
+        window.perform("toggle_hints")
+        self.assertFalse(window.advisor.reading_enabled)
+        self.assertIsNone(window.board_view.recommendation)
+        self.assertIsNone(window.board_view.reading)
+        self.assertTrue(window.rec_label.isHidden())
+        self.assertTrue(all(b.isHidden() for b in window.candidate_buttons))
+        for text in (window.reading_panel.summary.text(), window.candidate_scope.text()):
+            self.assertIn("推奨を隠しています", text)
+        window.perform("toggle_hints")
+        self.assertIsNotNone(window.board_view.recommendation)
+        self.assertNotIn("推奨を隠しています", window.reading_panel.summary.text() + window.candidate_scope.text())
+
+    def test_everything_fits_in_the_main_window(self) -> None:
+        # 候補がいちばん多い時(テンプレを全部出した1手目)に、下の文と消した役まで出ていても収まる
+        window = PracticeWindow(seed=40, advisor=Advisor(engine_factory=ScriptedEngine))
+        self.addCleanup(window.close)
+        window.pad_timer.stop()
+        self.assertGreaterEqual(len(window.candidate_buttons), 13)
+        window.candidate_scope.setText("<br>".join(["難度の範囲"] * 5))
+        window.clear_label.setText("BtoB ×1<br>T-Spin Double<br>3 REN")
+        window.layout().activate()
+        size = window.minimumSizeHint()
+        self.assertTrue(size.width() <= 1280 and size.height() <= 720, size)
 
     def test_other_sources_explain_how_to_see_the_line(self) -> None:
         window = self._window(ScriptedEngine())

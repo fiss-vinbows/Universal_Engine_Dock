@@ -470,7 +470,12 @@ class PairsEditDialog(QtWidgets.QDialog):
 
 
 class SimulatorWindow(QtWidgets.QWidget):
-    """シミュレーションモードの本体。"""
+    """シミュレーションモードの本体。
+
+    メイン画面の中に入れて使う(1つの窓としても開ける)。中に入れた時は「戻る」ボタンが back_requested を出す。
+    """
+
+    back_requested = QtCore.Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -487,12 +492,8 @@ class SimulatorWindow(QtWidgets.QWidget):
         self._chain_timer = QtCore.QTimer(self)
         self._chain_timer.timeout.connect(self._next_chain_frame)
         self.advisors: dict[str, AdvisorThread] = {}
-        for name, _label in ENGINES:
-            thread = AdvisorThread(name)
-            thread.advice_ready.connect(self._on_advice, QtCore.Qt.ConnectionType.QueuedConnection)
-            thread.candidates_ready.connect(self._on_candidates, QtCore.Qt.ConnectionType.QueuedConnection)
-            thread.start()
-            self.advisors[name] = thread
+        self._stopping: list[AdvisorThread] = []  # 止まるのを待ちきれなかったもの(動いている間に消すと落ちるので持っておく)
+        self._start_advisors()
 
         # 入力: キーボード・コントローラーの割り当てと、押しっぱなしの連続入力
         self.key_bindings = controls.load_bindings()
@@ -578,7 +579,17 @@ class SimulatorWindow(QtWidgets.QWidget):
         right.addWidget(self.haipuyo_toggle)
         right.addSpacing(8)
         # 複数候補の列(一番右): 検討ボタンを押すと候補と根拠を出す。候補のボタンで盤面のドットと操作手順が変わる
-        candidates_column = QtWidgets.QVBoxLayout()
+        # 根拠の文が長くても窓の高さが変わらないように、欄の中でスクロールする
+        candidates_page = QtWidgets.QWidget()
+        candidates_column = QtWidgets.QVBoxLayout(candidates_page)
+        candidates_column.setContentsMargins(0, 0, 0, 0)
+        self.candidate_scroll = QtWidgets.QScrollArea()
+        self.candidate_scroll.setWidgetResizable(True)
+        self.candidate_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.candidate_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.candidate_scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
+        self.candidate_scroll.setMinimumWidth(CANDIDATE_WIDTH + 24)
+        self.candidate_scroll.setWidget(candidates_page)
         self.analyze_button = QtWidgets.QPushButton("検討")
         self.analyze_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
         self.analyze_button.setFixedWidth(CANDIDATE_WIDTH)
@@ -623,7 +634,7 @@ class SimulatorWindow(QtWidgets.QWidget):
         body.addSpacing(16)
         body.addLayout(right)
         body.addSpacing(16)
-        body.addLayout(candidates_column)
+        body.addWidget(self.candidate_scroll, 1)
 
         # 下部: おじゃま・編集・保存、一手戻す・リセット
         tools = QtWidgets.QHBoxLayout()
@@ -649,7 +660,16 @@ class SimulatorWindow(QtWidgets.QWidget):
         resets.addWidget(self._button("別配列でリセット", lambda: self._reset(False)))
 
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(self.status_label)
+        top = QtWidgets.QHBoxLayout()
+        self.back_btn = self._button("← 戻る", lambda _checked=False: self.back_requested.emit())
+        self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
+        title = QtWidgets.QLabel("ぷよのシミュレーター")
+        title.setStyleSheet("font-weight: bold;")
+        top.addWidget(self.back_btn)
+        top.addWidget(title)
+        top.addStretch(1)
+        top.addWidget(self.status_label)
+        layout.addLayout(top)
         layout.addWidget(self.keys_label)
         layout.addLayout(body)
         layout.addLayout(tools)
@@ -668,6 +688,20 @@ class SimulatorWindow(QtWidgets.QWidget):
         return btn
 
     # ---- 思考エンジン ----
+    def _start_advisors(self) -> None:
+        for name, _label in ENGINES:
+            thread = AdvisorThread(name)
+            thread.advice_ready.connect(self._on_advice, QtCore.Qt.ConnectionType.QueuedConnection)
+            thread.candidates_ready.connect(self._on_candidates, QtCore.Qt.ConnectionType.QueuedConnection)
+            thread.start()
+            self.advisors[name] = thread
+
+    def _stop_advisors(self) -> None:
+        threads, self.advisors = list(self.advisors.values()), {}
+        for thread in threads:
+            thread.stop()
+        self._stopping = [t for t in [*self._stopping, *threads] if not t.wait(3000)]
+
     @property
     def advice(self) -> BattleMove | None:
         """YamaNEKO の第一候補。"""
@@ -1061,13 +1095,28 @@ class SimulatorWindow(QtWidgets.QWidget):
         self.status_label.setText(self.status_label.text() + f"   保存しました: {path.name}")
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self._pause()
+        super().closeEvent(event)
+
+    def _pause(self) -> None:
         self._stop_animation()
         self._poll_timer.stop()
-        for thread in self.advisors.values():
-            thread.stop()
-        for thread in self.advisors.values():
-            thread.wait(3000)
-        super().closeEvent(event)
+        self._held_keys.clear()
+        self._repeat.clear()
+        self._stop_advisors()
+
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:  # noqa: N802
+        """メイン画面に戻っている間は、入力を読まず、思考エンジンも止める(最小化しただけの時は続ける)。"""
+        if not event.spontaneous():
+            self._pause()
+        super().hideEvent(event)
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self.advisors:  # 止めていた: 今の局面から続ける
+            self._start_advisors()
+            self._poll_timer.start(controls.POLL_MS)
+            self._request_advice()
 
 
 def step_texts(actions: list[str], bindings: dict[str, str]) -> list[str]:

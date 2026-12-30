@@ -1,9 +1,8 @@
 """教育モードの練習ウィンドウ(PySide6)。
 
-画面構成は仕様書14-1の案に沿う(確定ではない):
-- 中央に盤面、左にHOLD、右にNEXT5
-- 下部に「一手戻す」「同一配列でリセット」「別配列でリセット」
-- 上部に現在の状態(操作ミノ・消去行数・キー割り当て)
+UED のメイン画面の中(1280×720)に収まるように並べる:
+- 上に1行の状態、左にHOLD・候補・消した役、中央に盤面とNEXT5
+- 右に推奨の文、「読み筋」「表示する候補」「設定」のタブ、戻す/リセット
 
 ゲームの規則と状態はrules.GameStateが持ち、ここは描画と入力だけを担当する。
 推奨手の表示(第2段階)はこのウィンドウに重ねる想定で、描画の関数を分けている。
@@ -57,13 +56,17 @@ from uedock.paths import app_root
 from uedock.games.tetris.vision.piece_colors import PIECE_COLORS
 
 SCREENSHOT_DIR = app_root() / "screenshots"
+CANDIDATE_HEIGHT = 22  # 候補1つの高さ(いちばん多い14個でも HOLD の下に収まるように)
 CANDIDATE_WIDTH = 170  # 候補欄の幅(テンプレ名と難度が1行に収まるように)
 
 CELL = 28  # 1マスの描画サイズ(px)
-REC_MIN_HEIGHT = 144  # 推奨手の説明の高さ(手順の長さでウィンドウが伸び縮みしないように先に取っておく)
+REC_MIN_HEIGHT = 88  # 推奨手の説明の高さ(手順の長さで下の欄が上下しないように先に取っておく)
 MINI_CELL = 7  # 読み筋の小さな盤面の1マス(px)
 MINI_MIN_ROWS = 8  # 読み筋の小さな盤面に出す段数の下限
-READING_WIDTH = 450  # 読み筋の欄の幅(最終手までスクロールせずに見えるよう、文の行数を抑える)
+NEXT_CELL = 24  # NEXTの枠の1マス(px)
+RIGHT_MIN_WIDTH = 600  # 右の欄の幅の下限(読み筋の文の行数を抑える)
+READING_TAB, FILTER_TAB, SETTINGS_TAB = range(3)
+HIDDEN_TEXT = "推奨を隠しています。「推奨」を表示にすると出ます。"
 GHOST_ALPHA = 70
 GUIDE_ALPHA = 56  # テンプレの図・パフェの手順の薄い表示(ブラウザー版と同じ濃さ 0.22)
 # 押しっぱなしで連続入力する操作(方向キー・十字キー)。
@@ -276,12 +279,11 @@ class LineBoardView(QtWidgets.QWidget):
             painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
 
 
-class ReadingPanel(QtWidgets.QGroupBox):
+class ReadingPanel(QtWidgets.QWidget):
     """読み筋: 狙いとその根拠、1手目から最終手までの盤面と理由を縦に並べる。"""
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
-        super().__init__("読み筋(1手目から最終手まで)", parent)
-        self.setFixedWidth(READING_WIDTH)
+        super().__init__(parent)
         self._shown: tuple | None = None
         self.summary = self._label()
         self.rows: list[tuple[QtWidgets.QWidget, LineBoardView, QtWidgets.QLabel]] = []
@@ -297,7 +299,9 @@ class ReadingPanel(QtWidgets.QGroupBox):
         self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
         self.scroll.setWidget(body)
-        QtWidgets.QVBoxLayout(self).addWidget(self.scroll)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 0, 0)
+        layout.addWidget(self.scroll)
 
     @staticmethod
     def _label() -> QtWidgets.QLabel:
@@ -356,11 +360,12 @@ class ReadingPanel(QtWidgets.QGroupBox):
 class PieceView(QtWidgets.QWidget):
     """HOLD・NEXTの1枠にミノを描く。"""
 
-    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+    def __init__(self, parent: QtWidgets.QWidget | None = None, cell: int = CELL) -> None:
         super().__init__(parent)
+        self.cell = cell  # 1マスの大きさ(px)
         self.piece: str | None = None
         self.highlighted = False
-        self.setFixedSize(4 * CELL, 3 * CELL)
+        self.setFixedSize(4 * cell, 3 * cell)
 
     def set_piece(self, piece: str | None, highlighted: bool = False) -> None:
         self.piece = piece
@@ -376,15 +381,16 @@ class PieceView(QtWidgets.QWidget):
             painter.drawRect(self.rect().adjusted(2, 2, -2, -2))
         if self.piece is None:
             return
+        size = self.cell
         cells = piece_cells(self.piece, 0, 0, 0)
         min_c = min(c for _r, c in cells)
         max_c = max(c for _r, c in cells)
         min_r = min(r for r, _c in cells)
         max_r = max(r for r, _c in cells)
-        offset_x = (4 - (max_c - min_c + 1)) * CELL // 2
-        offset_y = (3 - (max_r - min_r + 1)) * CELL // 2
+        offset_x = (4 - (max_c - min_c + 1)) * size // 2
+        offset_y = (3 - (max_r - min_r + 1)) * size // 2
         for r, c in cells:
-            rect = QtCore.QRect(offset_x + (c - min_c) * CELL, offset_y + (r - min_r) * CELL, CELL - 1, CELL - 1)
+            rect = QtCore.QRect(offset_x + (c - min_c) * size, offset_y + (r - min_r) * size, size - 1, size - 1)
             painter.fillRect(rect, _color(self.piece))
 
 
@@ -484,7 +490,12 @@ class MiniSwitch(QtWidgets.QAbstractButton):
 
 
 class PracticeWindow(QtWidgets.QWidget):
-    """教育モードの練習画面。キー入力をrules.GameStateの操作へ変換する。"""
+    """教育モードの練習画面。キー入力をrules.GameStateの操作へ変換する。
+
+    メイン画面の中に入れて使う(1つの窓としても開ける)。中に入れた時は「戻る」ボタンが back_requested を出す。
+    """
+
+    back_requested = QtCore.Signal()
 
     def __init__(
         self, seed: int | None = None, parent: QtWidgets.QWidget | None = None, advisor: Advisor | None = None
@@ -497,144 +508,22 @@ class PracticeWindow(QtWidgets.QWidget):
 
         self.board_view = BoardView(self.state)
         self.hold_view = PieceView()
-        self.next_views = [PieceView() for _ in range(5)]
+        self.next_views = [PieceView(cell=NEXT_CELL) for _ in range(5)]
         self.status = QtWidgets.QLabel()
-        self.status.setWordWrap(True)
 
-        hold_box = QtWidgets.QVBoxLayout()
-        hold_box.addWidget(QtWidgets.QLabel("HOLD"))
-        hold_box.addWidget(self.hold_view)
-        # HOLDの下に候補欄(成立するテンプレとAI)。
-        # 行をクリックで直接選択、「次の候補」ボタン・ホットキー・コントローラーで循環。
-        self.candidate_title = QtWidgets.QLabel()
-        self.candidate_box = QtWidgets.QVBoxLayout()
-        self.candidate_box.setSpacing(2)
-        self.candidate_buttons: list[QtWidgets.QPushButton] = []
-        self._candidate_sig: tuple | None = None
-        self.cycle_btn = QtWidgets.QPushButton("次の候補")
-        self.cycle_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.cycle_btn.clicked.connect(lambda _c=False: self.perform("cycle_candidate"))
-        self.candidate_scope = QtWidgets.QLabel()
-        self.candidate_scope.setWordWrap(True)
-        self.candidate_scope.setStyleSheet("color: gray; font-size: 11px;")
-        for widget in (self.candidate_title, self.cycle_btn, self.candidate_scope):
-            widget.setFixedWidth(CANDIDATE_WIDTH)
-        hold_box.addSpacing(6)
-        hold_box.addWidget(self.candidate_title)
-        hold_box.addLayout(self.candidate_box)
-        hold_box.addWidget(self.cycle_btn)
-        hold_box.addWidget(self.candidate_scope)
-        # HOLDの下にBtoB・REN・直前に消した役を表示
-        self.clear_label = QtWidgets.QLabel()
-        self.clear_label.setWordWrap(True)
-        self.clear_label.setFixedWidth(4 * CELL)
-        self.clear_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignHCenter)
-        self.clear_label.setStyleSheet("font-weight: bold; font-size: 13px;")
-        hold_box.addWidget(self.clear_label)
-        hold_box.addStretch(1)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(self._build_top_row())
+        center = QtWidgets.QHBoxLayout()
+        center.addLayout(self._build_left_column())
+        center.addWidget(self.board_view, 0, QtCore.Qt.AlignmentFlag.AlignTop)
         next_box = QtWidgets.QVBoxLayout()
         next_box.addWidget(QtWidgets.QLabel("NEXT"))
         for view in self.next_views:
             next_box.addWidget(view)
-        # 推奨手の説明(提案元・操作手順)
-        # どちらに切り替わっているか分かるようトグルスイッチにする
-        self.show_rec_check = ToggleSwitch("推奨配置", "非表示", "表示")
-        self.show_rec_check.setChecked(True)
-        self.show_steps_check = ToggleSwitch("操作手順", "非表示", "表示")
-        self.show_steps_check.setChecked(True)
-        for check in (self.show_rec_check, self.show_steps_check):
-            check.toggled.connect(lambda _v: self.refresh())
-        # 読み筋の欄(1手目から最終手までの手順と狙いの根拠)。表示は次回も同じ状態で開く
-        self.show_reading_check = ToggleSwitch("読み筋", "非表示", "表示")
-        self.show_reading_check.clicked.connect(lambda _c=False: self._toggle_reading())
-        self.reading_panel = ReadingPanel()
-        self.rec_label = QtWidgets.QLabel()
-        self.rec_label.setWordWrap(True)
-        self.rec_label.setFixedWidth(4 * CELL + 40)
-        self.rec_label.setMinimumHeight(REC_MIN_HEIGHT)
-        self.rec_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
-        # トグル: 提示(推奨配置・手順・候補欄)の表示/非表示、
-        # テンプレ優先/AI優先。ホットキー・コントローラーにも割り当てられる。
-        self.hints_btn = ToggleSwitch("提示", "非表示", "表示")
-        self.priority_btn = ToggleSwitch("優先", "テンプレ", "AI")
-        self.hints_btn.clicked.connect(lambda _c=False: self.perform("toggle_hints"))
-        self.priority_btn.clicked.connect(lambda _c=False: self.perform("toggle_priority"))
-        # NEXTの下に縦に積むとウィンドウが1080pの画面からはみ出すので、トグルは盤面の下に横一列で置く
-        toggles = QtWidgets.QHBoxLayout()
-        for toggle in (self.hints_btn, self.priority_btn, self.show_rec_check, self.show_steps_check, self.show_reading_check):
-            toggles.addWidget(toggle)
-        toggles.addStretch(1)
-        next_box.addSpacing(8)
-        next_box.addWidget(self.rec_label)
         next_box.addStretch(1)
-
-        center = self.center_row = QtWidgets.QHBoxLayout()
-        center.addLayout(hold_box)
-        center.addWidget(self.board_view)
         center.addLayout(next_box)
-        center.addWidget(self.reading_panel)
-        # 候補が多すぎるので、横の設定欄で表示する候補を切り替える
-        self.filter_panel = self._build_filter_panel()
-        center.addWidget(self.filter_panel)
-
-        buttons = QtWidgets.QHBoxLayout()
-        self.undo_btn = QtWidgets.QPushButton("一手戻す")
-        self.reset_same_btn = QtWidgets.QPushButton("同一配列でリセット")
-        self.reset_new_btn = QtWidgets.QPushButton("別配列でリセット")
-        for btn, action in (
-            (self.undo_btn, "undo"),
-            (self.reset_same_btn, "reset_same"),
-            (self.reset_new_btn, "reset_new"),
-        ):
-            btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # ボタンにフォーカスが移ってキー操作が効かなくならないように
-            btn.clicked.connect(lambda _checked=False, a=action: self.perform(a))
-            buttons.addWidget(btn)
-        # 同一配列と別配列のリセットは誤操作しにくいよう間を空ける(仕様書14-2)
-        buttons.insertStretch(2, 1)
-
-        # おじゃまブロックのせり上げ(1〜5段、穴の位置・直列/バラはランダム)
-        tools = QtWidgets.QHBoxLayout()
-        self.garbage_spin = QtWidgets.QSpinBox()
-        self.garbage_spin.setRange(1, 5)
-        self.garbage_spin.setSuffix(" 段")
-        self.garbage_spin.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
-        self.garbage_btn = QtWidgets.QPushButton("おじゃまをせり上げる")
-        self.garbage_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.garbage_btn.clicked.connect(self._add_garbage)
-        self.pad_btn = QtWidgets.QPushButton("コントローラーの割り当て")
-        self.pad_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.pad_btn.clicked.connect(self._open_pad_dialog)
-        tools.addWidget(self.garbage_spin)
-        tools.addWidget(self.garbage_btn)
-        # 盤面エディタ・ツモ順設定・スクリーンショット
-        self.edit_board_btn = QtWidgets.QPushButton("盤面編集")
-        self.edit_bags_btn = QtWidgets.QPushButton("ツモ順設定")
-        self.screenshot_btn = QtWidgets.QPushButton("画像を保存")
-        self.edit_board_btn.clicked.connect(self._open_board_editor)
-        self.edit_bags_btn.clicked.connect(self._open_bag_editor)
-        self.screenshot_btn.clicked.connect(lambda _c=False: self.perform("screenshot"))
-        for btn in (self.edit_board_btn, self.edit_bags_btn, self.screenshot_btn):
-            btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-            tools.addWidget(btn)
-        tools.addStretch(1)
-        # 押しっぱなしの連続入力の設定は別の画面で変える(この画面の縦幅を抑える)
-        self.speed_btn = QtWidgets.QPushButton("速度の設定")
-        self.speed_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.speed_btn.clicked.connect(self._open_speed_dialog)
-        tools.addWidget(self.speed_btn)
-        # キーボードの割り当ても画面で変更できるようにする
-        self.keys_btn = QtWidgets.QPushButton("キーボードの割り当て")
-        self.keys_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.keys_btn.clicked.connect(self._open_key_dialog)
-        tools.addWidget(self.keys_btn)
-        tools.addWidget(self.pad_btn)
-
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(self.status)
-        layout.addLayout(center)
-        layout.addLayout(toggles)
-        layout.addLayout(tools)
-        layout.addLayout(buttons)
+        center.addLayout(self._build_right_column(), 1)
+        layout.addLayout(center, 1)
         self.notice = QtWidgets.QLabel()  # 画像の保存結果・編集の適用結果などの通知
         self.notice.setWordWrap(True)
         self.notice.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -664,6 +553,7 @@ class PracticeWindow(QtWidgets.QWidget):
         self._own_engine = advisor is None  # テストで渡したAdvisor(FakeEngine等)のエンジンはそのまま使う
         self._engine_choice: dict | None = None  # 今のAIの指定(practice_engine の引数)
         self._apply_filters()
+        self.show_reading_check.setChecked(self.view["show_reading"])
         self._last_advisor_status = ""
         self._last_pc_pending = (False, False, False)  # (パフェ探索中, 6-3積み計算中, 継続パフェ計算中)
         self._last_reading: Reading | None = None
@@ -671,6 +561,147 @@ class PracticeWindow(QtWidgets.QWidget):
         self.pad_timer.timeout.connect(self._on_tick)
         self.pad_timer.start(PAD_POLL_MS)
         self.refresh()
+
+    # ---- 画面の組み立て ----
+    @staticmethod
+    def _button(text: str, on_click) -> QtWidgets.QPushButton:  # noqa: ANN001
+        """盤面のキー操作を奪わないボタン。"""
+        btn = QtWidgets.QPushButton(text)
+        btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        btn.clicked.connect(lambda _checked=False: on_click())
+        return btn
+
+    def _build_top_row(self) -> QtWidgets.QHBoxLayout:
+        row = QtWidgets.QHBoxLayout()
+        self.back_btn = self._button("← 戻る", self.back_requested.emit)
+        self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
+        row.addWidget(self.back_btn)
+        title = QtWidgets.QLabel("テトリスのシミュレーター")
+        title.setStyleSheet("font-weight: bold;")
+        row.addWidget(title)
+        row.addStretch(1)
+        row.addWidget(self.status)
+        return row
+
+    def _build_left_column(self) -> QtWidgets.QVBoxLayout:
+        """HOLD、成立するテンプレとAIの候補、BtoB・REN・直前に消した役。"""
+        box = QtWidgets.QVBoxLayout()
+        box.addWidget(QtWidgets.QLabel("HOLD"))
+        box.addWidget(self.hold_view)
+        # 行をクリックで直接選択、「次の候補」ボタン・ホットキー・コントローラーで循環。
+        self.candidate_title = QtWidgets.QLabel()
+        self.candidate_box = QtWidgets.QVBoxLayout()
+        self.candidate_box.setSpacing(2)
+        self.candidate_buttons: list[QtWidgets.QPushButton] = []
+        self._candidate_sig: tuple | None = None
+        self.cycle_btn = self._button("次の候補", lambda: self.perform("cycle_candidate"))
+        self.candidate_scope = QtWidgets.QLabel()
+        self.candidate_scope.setWordWrap(True)
+        self.candidate_scope.setStyleSheet("color: gray; font-size: 11px;")
+        for widget in (self.candidate_title, self.cycle_btn, self.candidate_scope):
+            widget.setFixedWidth(CANDIDATE_WIDTH)
+        box.addWidget(self.candidate_title)
+        box.addLayout(self.candidate_box)
+        box.addWidget(self.cycle_btn)
+        box.addWidget(self.candidate_scope)
+        # 出たり消えたりするので、候補の位置が動かないように下に置く
+        self.clear_label = QtWidgets.QLabel()
+        self.clear_label.setWordWrap(True)
+        self.clear_label.setFixedWidth(CANDIDATE_WIDTH)
+        self.clear_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        self.clear_label.setStyleSheet("font-weight: bold; font-size: 13px;")
+        box.addWidget(self.clear_label)
+        box.addStretch(1)
+        return box
+
+    def _build_right_column(self) -> QtWidgets.QVBoxLayout:
+        """推奨の表示の切り替えと文、その下に「読み筋」「表示する候補」「設定」のタブと、戻す・リセット。"""
+        # トグル: 推奨(盤面の置き場所・文・読み筋・候補)の表示/非表示、
+        # テンプレ優先/AI優先。ホットキー・コントローラーにも割り当てられる。
+        self.hints_btn = ToggleSwitch("推奨", "非表示", "表示")
+        self.priority_btn = ToggleSwitch("優先", "テンプレ", "AI")
+        self.hints_btn.clicked.connect(lambda _c=False: self.perform("toggle_hints"))
+        self.priority_btn.clicked.connect(lambda _c=False: self.perform("toggle_priority"))
+        # 推奨手の説明(提案元・操作手順)
+        self.rec_label = QtWidgets.QLabel()
+        self.rec_label.setWordWrap(True)
+        self.rec_label.setMinimumHeight(REC_MIN_HEIGHT)
+        self.rec_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        head = QtWidgets.QHBoxLayout()
+        for toggle in (self.hints_btn, self.priority_btn):
+            head.addWidget(toggle, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.rec_label, 1)
+
+        self.reading_panel = ReadingPanel()
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setMinimumWidth(RIGHT_MIN_WIDTH)
+        self.tabs.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.tabs.tabBar().setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 盤面のキー操作を奪わない
+        self.tabs.addTab(self.reading_panel, "読み筋")
+        self.tabs.addTab(self._build_filter_tab(), "表示する候補")
+        self.tabs.addTab(self._build_settings_tab(), "設定")
+        box = QtWidgets.QVBoxLayout()
+        box.addLayout(head)
+        box.addWidget(self.tabs, 1)
+        self.undo_btn = self._button("一手戻す", lambda: self.perform("undo"))
+        self.reset_same_btn = self._button("同一配列でリセット", lambda: self.perform("reset_same"))
+        self.reset_new_btn = self._button("別配列でリセット", lambda: self.perform("reset_new"))
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addWidget(self.undo_btn)
+        buttons.addWidget(self.reset_same_btn)
+        buttons.addStretch(1)  # 同一配列と別配列のリセットは誤操作しにくいよう間を空ける(仕様書14-2)
+        buttons.addWidget(self.reset_new_btn)
+        box.addLayout(buttons)
+        return box
+
+    def _build_filter_tab(self) -> QtWidgets.QWidget:
+        """候補が多すぎるので、左の候補欄に出すものを選べるようにする。"""
+        page = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(page)
+        box.addWidget(self._build_filter_panel())
+        box.addStretch(1)
+        return page
+
+    def _build_settings_tab(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(page)
+
+        def add_row(*widgets: QtWidgets.QWidget) -> None:
+            row = QtWidgets.QHBoxLayout()
+            for widget in widgets:
+                row.addWidget(widget)
+            row.addStretch(1)
+            box.addLayout(row)
+
+        self.show_steps_check = ToggleSwitch("操作手順", "非表示", "表示")
+        self.show_steps_check.setChecked(True)
+        self.show_steps_check.toggled.connect(lambda _v: self.refresh())
+        # 読み筋(1手目から最終手までの手順と狙いの根拠)。表示は次回も同じ状態で開く
+        self.show_reading_check = ToggleSwitch("読み筋", "非表示", "表示")
+        self.show_reading_check.clicked.connect(lambda _c=False: self._toggle_reading())
+        add_row(self.show_steps_check, self.show_reading_check)
+        # 盤面エディタ・ツモ順設定・スクリーンショット
+        self.edit_board_btn = self._button("盤面編集", self._open_board_editor)
+        self.edit_bags_btn = self._button("ツモ順設定", self._open_bag_editor)
+        self.screenshot_btn = self._button("画像を保存", lambda: self.perform("screenshot"))
+        add_row(self.edit_board_btn, self.edit_bags_btn, self.screenshot_btn)
+        # おじゃまブロックのせり上げ(1〜5段、穴の位置・直列/バラはランダム)
+        self.garbage_spin = QtWidgets.QSpinBox()
+        self.garbage_spin.setRange(1, 5)
+        self.garbage_spin.setSuffix(" 段")
+        self.garbage_spin.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
+        self.garbage_btn = self._button("おじゃまをせり上げる", self._add_garbage)
+        add_row(self.garbage_spin, self.garbage_btn)
+        self.keys_btn = self._button("キーボードの割り当て", self._open_key_dialog)
+        self.pad_btn = self._button("コントローラーの割り当て", self._open_pad_dialog)
+        self.speed_btn = self._button("速度の設定", self._open_speed_dialog)
+        add_row(self.keys_btn, self.pad_btn, self.speed_btn)
+        self.keys_label = QtWidgets.QLabel()  # 今のキーの割り当て
+        self.keys_label.setWordWrap(True)
+        self.keys_label.setStyleSheet("color: gray;")
+        box.addWidget(self.keys_label)
+        box.addStretch(1)
+        return page
 
     # ---- 操作 ----
     def perform(self, action: str) -> bool:
@@ -734,16 +765,16 @@ class PracticeWindow(QtWidgets.QWidget):
     def _refresh_toggles(self, show: bool) -> None:
         keys = self.bindings
         self.hints_btn.setChecked(show)
-        self.hints_btn.set_title(f"提示 ({keys.get('toggle_hints', '')})")
+        self.hints_btn.set_title(f"推奨 ({keys.get('toggle_hints', '')})")
         prefer_ai = self.view["prefer_ai"]
         self.priority_btn.setChecked(prefer_ai)
         self.priority_btn.set_title(f"優先 ({keys.get('toggle_priority', '')})")
-        # 非表示のときは推奨配置・操作手順・候補欄をまとめて隠す(自力で練習する用)
-        # 提示を非表示にしたときは優先(テンプレ⇔AI)も隠す
-        widgets = [self.priority_btn, self.show_rec_check, self.show_steps_check, self.show_reading_check, self.rec_label,
-                   self.candidate_title, self.cycle_btn, self.candidate_scope, *self.candidate_buttons]
+        # 非表示のときは盤面の置き場所・文・読み筋・候補をまとめて隠す(自力で練習する用)
+        widgets = [self.priority_btn, self.rec_label, self.candidate_title, self.cycle_btn, *self.candidate_buttons]
         for widget in widgets:
             widget.setVisible(show)
+        if not show:
+            self.candidate_scope.setText(HIDDEN_TEXT)
         # 優先がAIのときは、候補(テンプレ等)の表示の設定を操作できない
         for check in [*getattr(self, "filter_checks", {}).values(), *getattr(self, "filter_buttons", [])]:
             check.setEnabled(not prefer_ai)
@@ -754,28 +785,18 @@ class PracticeWindow(QtWidgets.QWidget):
         keybindings.save_view(self.view, self.view_path)
         self.refresh()
 
-    def _show_reading_panel(self, show: bool) -> None:
-        """読み筋の欄を出す・隠す。その分だけ窓の幅を変える(隠した後に空きを残さない)。"""
-        if show != self.reading_panel.isHidden():
-            return
-        width = self.width() + (1 if show else -1) * (READING_WIDTH + self.center_row.spacing())
-        self.reading_panel.setVisible(show)
-        if self.isVisible() and not self.isMaximized() and not self.isFullScreen():
-            self.layout().activate()  # 窓の幅の下限を、欄を変えた後のものにする
-            self.resize(width, self.height())
-
     def _refresh_reading(self, show: bool) -> None:
-        """読み筋の欄を今の提示に合わせる。出していない間は計算もしない。"""
-        show = show and self.view["show_reading"]
-        self.show_reading_check.setChecked(self.view["show_reading"])
-        self.advisor.reading_enabled = show
-        self._show_reading_panel(show)
-        reading = self.advisor.reading(self.state) if show else None
+        """読み筋の欄を今の推奨に合わせる。出していない間は計算もしない。"""
+        reading_on = show and self.view["show_reading"]
+        self.advisor.reading_enabled = reading_on
+        reading = self.advisor.reading(self.state) if reading_on else None
         self._last_reading = reading
         self.board_view.reading = reading
         if not show:
-            return
-        if self.advisor.active_id in (AI_ID, PC_ID, PC_ODDS_ID):
+            message = HIDDEN_TEXT
+        elif not reading_on:
+            message = "読み筋を隠しています。「設定」の「読み筋」を表示にすると出ます。"
+        elif self.advisor.active_id in (AI_ID, PC_ID, PC_ODDS_ID):
             message = self.advisor.status or "読み筋を計算しています…"
         else:
             message = "読み筋は、AIかパフェを提示している時に出ます。「優先」をAIに切り替えるか、候補からAIを選んでください。"
@@ -799,23 +820,25 @@ class PracticeWindow(QtWidgets.QWidget):
         return groups
 
     def _build_filter_panel(self) -> QtWidgets.QWidget:
-        panel = QtWidgets.QGroupBox("表示する候補")
-        box = QtWidgets.QVBoxLayout(panel)
-        box.setSpacing(3)
+        """開幕TDを左、ほかを右の列に並べる(スクロールせずに全部見えるように)。"""
+        panel = QtWidgets.QWidget()
+        outer = QtWidgets.QVBoxLayout(panel)
+        columns = QtWidgets.QHBoxLayout()
+        columns.setSpacing(24)
+        outer.addLayout(columns)
+        boxes = [QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()]
+        for box in boxes:
+            box.setSpacing(3)
+            columns.addLayout(box, 1)
         self.filter_checks: dict[str, MiniSwitch] = {}
         heading = None
         for group, source_id, label in self._filter_items():
+            box = boxes[0] if group == "開幕TD" else boxes[1]
             if group != heading:
-                # カテゴリ(開幕・パフェ等)を区切り線で見やすく分ける
-                if heading is not None:
-                    line = QtWidgets.QFrame()
-                    line.setFrameShape(QtWidgets.QFrame.Shape.HLine)
-                    line.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
-                    box.addSpacing(4)
-                    box.addWidget(line)
+                if box.count():
+                    box.addSpacing(6)
                 heading = group
-                title = QtWidgets.QLabel(f"<b>{group}</b>")
-                box.addWidget(title)
+                box.addWidget(QtWidgets.QLabel(f"<b>{group}</b>"))
             # 候補はトグルスイッチ。文字は付けず、テンプレ名の右に直接置く
             row = QtWidgets.QHBoxLayout()
             row.setContentsMargins(8, 0, 0, 0)
@@ -826,11 +849,8 @@ class PracticeWindow(QtWidgets.QWidget):
             row.addWidget(check)
             box.addLayout(row)
             self.filter_checks[source_id] = check
-        line = QtWidgets.QFrame()
-        line.setFrameShape(QtWidgets.QFrame.Shape.HLine)
-        line.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
-        box.addSpacing(4)
-        box.addWidget(line)
+        for box in boxes:
+            box.addStretch(1)
         buttons = QtWidgets.QHBoxLayout()
         self.filter_buttons: list[QtWidgets.QPushButton] = []
         for text, value in (("すべて表示", True), ("TDを全部外す", False)):
@@ -839,8 +859,7 @@ class PracticeWindow(QtWidgets.QWidget):
             btn.clicked.connect(lambda _c=False, v=value: self._set_all_filters(v))
             buttons.addWidget(btn)
             self.filter_buttons.append(btn)
-        box.addLayout(buttons)
-        box.addStretch(1)
+        outer.addLayout(buttons)
         return panel
 
     def _set_all_filters(self, value: bool) -> None:
@@ -888,8 +907,8 @@ class PracticeWindow(QtWidgets.QWidget):
                 mark = f"  {cand.mark}" if cand.mark else ""
                 btn = QtWidgets.QPushButton(f"{'▶' if cand.source_id == active else '  '} {number} {cand.label}{mark}")
                 btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-                btn.setFixedWidth(CANDIDATE_WIDTH)
-                btn.setStyleSheet("text-align: left;" + (" font-weight: bold;" if cand.source_id == active else ""))
+                btn.setFixedSize(CANDIDATE_WIDTH, CANDIDATE_HEIGHT)
+                btn.setStyleSheet("text-align: left; padding: 0 2px;" + (" font-weight: bold;" if cand.source_id == active else ""))
                 btn.clicked.connect(lambda _c=False, s=cand.source_id: self._choose_candidate(s))
                 self.candidate_box.addWidget(btn)
                 self.candidate_buttons.append(btn)
@@ -1052,7 +1071,7 @@ class PracticeWindow(QtWidgets.QWidget):
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
-        if not self._placed:
+        if not self._placed and self.isWindow():  # メイン画面の中に入れた時は動かさない
             self._placed = True
             # 枠(タイトルバー)の大きさは表示した後に決まるので、次のイベント処理で位置を直す
             QtCore.QTimer.singleShot(0, self, self._keep_on_screen)
@@ -1126,11 +1145,21 @@ class PracticeWindow(QtWidgets.QWidget):
         self.setFocus()
 
     # ---- 表示 ----
+    def _refresh_keys(self) -> None:
+        """今のキーの割り当てを、ボタンの横と「設定」に出す。"""
+        for btn, text, action in (
+            (self.undo_btn, "一手戻す", "undo"),
+            (self.reset_same_btn, "同一配列でリセット", "reset_same"),
+            (self.reset_new_btn, "別配列でリセット", "reset_new"),
+        ):
+            btn.setText(f"{text} ({self.bindings[action]})")
+        self.keys_label.setText("  ".join(f"{keybindings.ACTIONS[a].split('(')[0]}:{self.bindings[a]}" for a in keybindings.ACTIONS))
+
     def refresh(self) -> None:
         state = self.state
         rec = self.advisor.update(state) if hasattr(self, "advisor") else None
         show = not hasattr(self, "view") or self.view["show_hints"]
-        self.board_view.recommendation = rec if show and self.show_rec_check.isChecked() else None
+        self.board_view.recommendation = rec if show else None
         six_three = show and hasattr(self, "advisor") and self.advisor.active_id == SIX_THREE_ID
         self.board_view.well_col = WELL_COL if six_three else None
         if hasattr(self, "view"):
@@ -1146,7 +1175,7 @@ class PracticeWindow(QtWidgets.QWidget):
                 if rec.steps is None:
                     lines.append("操作手順: 出現位置から届く手順が見つかりません")
                 else:
-                    lines.append("操作手順:<br>" + " → ".join(rec.steps))
+                    lines.append("操作手順: " + " → ".join(rec.steps))
         elif hasattr(self, "advisor") and self.advisor.status:
             lines.append(self.advisor.status)
         self.rec_label.setText("<br>".join(lines))
@@ -1165,12 +1194,12 @@ class PracticeWindow(QtWidgets.QWidget):
         for view, piece in zip(self.next_views, state.visible_next()):
             view.set_piece(piece)
         self.board_view.update()
-        keys = "  ".join(f"{keybindings.ACTIONS[a].split('(')[0]}:{self.bindings[a]}" for a in keybindings.ACTIONS)
+        if hasattr(self, "tabs"):
+            self._refresh_keys()
         self.status.setText(
             f"操作ミノ: {state.current}   消去: {state.lines_cleared}行   手数: {len(state.history)}   "
             f"配列: #{state.sequence.seed}{'(ツモ順指定)' if state.sequence.bags else ''}"
-            f"{'  開始盤面: 編集あり' if state.start_board else ''}   コントローラー: {'接続中' if self.pad.connected() else 'なし'}\n{keys}\n"
-            "(割り当ては「キーボードの割り当て」ボタンで変更できます)"
+            f"{'  開始盤面: 編集あり' if state.start_board else ''}   コントローラー: {'接続中' if self.pad.connected() else 'なし'}"
         )
         self.undo_btn.setEnabled(bool(state.history))
 

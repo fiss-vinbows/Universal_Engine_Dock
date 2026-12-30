@@ -36,14 +36,10 @@ def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001
 
 
 def _open_simulator(parent):  # noqa: ANN001, ANN202, ARG001
-    """ぷよのシミュレーター。メイン画面は支援モードの間隠れるので、親を持たない独立したウィンドウにする。"""
-    from PySide6 import QtCore
-
+    """ぷよのシミュレーター。メイン画面の中に入れて使い回す(戻って開き直しても続きから)。"""
     from .simulator.window import SimulatorWindow
 
-    window = SimulatorWindow()
-    window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
-    return window
+    return SimulatorWindow()
 
 
 MODE = GameMode(
@@ -55,6 +51,6 @@ MODE = GameMode(
     start_assist=_start_assist,
     side_panel=_side_panel,
     calibrate=_calibrate,
-    simulators=(SimulatorEntry("ぷよのシミュレーター", _open_simulator),),
+    simulators=(SimulatorEntry("ぷよのシミュレーター", _open_simulator, embedded=True),),
     mixed_opponents=MIXED_OPPONENTS,
 )

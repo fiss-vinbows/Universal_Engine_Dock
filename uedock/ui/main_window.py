@@ -264,7 +264,12 @@ class MainWindow(QtWidgets.QWidget):
         self.extensions = self.plugins.make_extensions()
         self._locked_widgets: list[QtWidgets.QWidget] = []  # 支援モードの間は触れなくする項目(拡張が足したもの)
 
-        root = QtWidgets.QVBoxLayout(self)
+        # メイン画面と、中に入れて出すシミュレーターを切り替える
+        self.home_page = QtWidgets.QWidget()
+        self.pages = QtWidgets.QStackedLayout(self)
+        self.pages.addWidget(self.home_page)
+        self._embedded: dict[str, QtWidgets.QWidget] = {}  # ボタンの文字 → 中に入れたシミュレーター(戻った後も使い回す)
+        root = QtWidgets.QVBoxLayout(self.home_page)
 
         # ゲームのウィンドウ
         row = QtWidgets.QHBoxLayout()
@@ -531,10 +536,27 @@ class MainWindow(QtWidgets.QWidget):
             box.set_mixed_note(mixed_note(self.selection, side, self.modes, self.registry, self.plugins))
 
     def _open_simulator(self, entry) -> None:  # noqa: ANN001
+        if entry.embedded:
+            self._show_embedded(entry)
+            return
         window = entry.open(self)
         self._simulators = self._open_simulators()
         self._simulators.append(window)
         window.show()
+
+    def _show_embedded(self, entry) -> None:  # noqa: ANN001
+        """シミュレーターを、この画面の中に切り替えて出す。「戻る」でメイン画面に戻る。"""
+        page = self._embedded.get(entry.label)
+        if page is None:
+            page = self._embedded[entry.label] = entry.open(self)
+            page.back_btn.show()
+            page.back_requested.connect(self.show_home)
+            self.pages.addWidget(page)
+        self.pages.setCurrentWidget(page)
+        page.setFocus()
+
+    def show_home(self) -> None:
+        self.pages.setCurrentWidget(self.home_page)
 
     def _open_simulators(self) -> list[QtWidgets.QWidget]:
         """開いているシミュレーター。閉じると消えるもの(WA_DeleteOnClose)は、Qt 側が消えた後に触ると落ちるので除く。"""
@@ -836,10 +858,31 @@ class MainWindow(QtWidgets.QWidget):
         QtWidgets.QApplication.quit()
         return True
 
+    def _confirm_close(self) -> bool:
+        """シミュレーターを開いたまま閉じようとした時に、閉じてよいかを尋ねる。"""
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+        box.setWindowTitle("終了の確認")
+        box.setText("シミュレーターを開いています。Universal Engine Dock を終了しますか?")
+        box.setInformativeText("今の盤面は残りません。")
+        close_btn = box.addButton("終了する", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+        stay_btn = box.addButton("続ける", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay_btn)  # うっかり Enter を押しても閉じない
+        box.setEscapeButton(stay_btn)
+        box.exec()
+        return box.clickedButton() is close_btn
+
     def closeEvent(self, event) -> None:  # noqa: ANN001, N802
+        in_simulator = self.pages.currentWidget() is not self.home_page
+        # Windows の終了・サインアウトの時は尋ねない(止めてしまうため)
+        if in_simulator and not QtWidgets.QApplication.instance().isSavingSession() and not self._confirm_close():
+            event.ignore()
+            self.pages.currentWidget().setFocus()
+            return
         self.stop_assist(show=False)
         self.obs.stop()
-        for window in self._open_simulators():
+        for window in [*self._open_simulators(), *self._embedded.values()]:
             window.close()
+        self.show_home()
         virtual_controller.hub().disconnect_all()  # 押したままのボタンを離して外す
         super().closeEvent(event)

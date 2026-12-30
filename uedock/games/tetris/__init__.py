@@ -42,24 +42,16 @@ def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001
     run_calibration()
 
 
-def _independent(window):  # noqa: ANN001, ANN202
-    """メイン画面は支援モードの間隠れるので、親を持たない独立したウィンドウにし、閉じたら片付ける。"""
-    from PySide6 import QtCore
-
-    window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
-    return window
-
-
 def _open_practice(parent):  # noqa: ANN001, ANN202, ARG001
     from uedock.games.tetris.education.window import PracticeWindow
 
-    return _independent(PracticeWindow())
+    return PracticeWindow()  # メイン画面の中に入れて使い回す(戻って開き直しても続きから)
 
 
 def _open_ren(parent):  # noqa: ANN001, ANN202, ARG001
     from uedock.games.tetris.education.ren import RenWindow
 
-    return _independent(RenWindow())
+    return RenWindow()
 
 
 def _unsupported_reason(window) -> str | None:  # noqa: ANN001
@@ -78,8 +70,8 @@ MODE = GameMode(
     side_panel=_side_panel,
     calibrate=_calibrate,
     simulators=(
-        SimulatorEntry("テトリスのシミュレーター", _open_practice),
-        SimulatorEntry("無限中あけREN", _open_ren),
+        SimulatorEntry("テトリスのシミュレーター", _open_practice, embedded=True),
+        SimulatorEntry("無限中あけREN", _open_ren, embedded=True),
     ),
     unsupported_reason=_unsupported_reason,
 )
