@@ -2,11 +2,12 @@
 
 ENTRIES = {
     '追加エンジン': 'Extra engines',
-    '追加エンジン…': 'Extra engines…',
-    '公開されている思考エンジン(ぷよの ghoti・lys、テトリスの lemon-tea-2)を使えるようにします。メイン画面の「追加エンジン…」で組み立てると、思考エンジンの一覧に並びます': 'Lets you use published engines (ghoti and lys for Puyo, lemon-tea-2 for Tetris). Build them from "Extra engines…" in the main window and they appear in the engine list',
+    '公開エンジンを組み立てる…': 'Build published engines…',
+    '公開エンジンの組み立て': 'Build published engines',
+    '公開されている思考エンジン(ぷよの ghoti・lys、テトリスの lemon-tea-2)を使えるようにします。メイン画面の「エンジンの登録…」にある「公開エンジンを組み立てる…」で組み立てると、思考エンジンの一覧に並びます': 'Lets you use published engines (ghoti and lys for Puyo, lemon-tea-2 for Tetris). Build them from "Build published engines…" under "Register engines…" in the main window and they appear in the engine list',
     '公開されている思考エンジン(ghoti・lys・lemon-tea-2)を組み立てて、使えるようにします': 'Build published engines (ghoti, lys, lemon-tea-2) so that you can use them',
     '公開されている思考エンジンを、この PC で組み立てて使えるようにします。エンジンの本体は同梱していません。\n組み立てたエンジンは、メイン画面の「思考エンジン」の一覧に並びます。': 'Build published engines on this PC and use them. The engines themselves are not bundled.\nEngines you build appear in the "Engine" list of the main window.',
-    '自分で用意したエンジンは、メイン画面の「エンジンの登録…」から足せます。': 'To add an engine you already have, use "Register engines…" in the main window.',
+    '自分で用意したエンジンは、「思考エンジンの登録」の「追加…」から足せます。': 'To add an engine you prepared yourself, use "Add…" in the engine registration window.',
     '{} 作、MIT License': 'By {}, MIT License',
     '組み立てに要るもの: C++ のコンパイラ WinLibs(無料。空き容量 1〜2GB)': 'Needed to build: WinLibs, a C++ compiler (free, 1-2 GB of disk space)',
     '組み立てに要るもの: Rust(無料。空き容量 数GB)。AVX2 と BMI2 に対応した CPU でだけ動きます': 'Needed to build: Rust (free, several GB of disk space). Runs only on CPUs with AVX2 and BMI2',

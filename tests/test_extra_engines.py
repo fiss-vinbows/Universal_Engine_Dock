@@ -71,6 +71,19 @@ class ExtraEnginesTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
+    def registry_buttons(self, window) -> list[QtWidgets.QPushButton]:  # noqa: ANN001
+        """「エンジンの登録…」を押して開いた画面のうち、組み立ての画面を開くボタン。"""
+        found: list[QtWidgets.QPushButton] = []
+
+        def run(dialog) -> int:  # noqa: ANN001
+            self.addCleanup(dialog.deleteLater)
+            found.extend(b for b in dialog.findChildren(QtWidgets.QPushButton) if b.text() == "公開エンジンを組み立てる…")
+            return 0
+
+        with patch.object(main_window.EngineRegistryDialog, "exec", run):
+            window.engine_btn.click()
+        return found
+
     @staticmethod
     def listed(window, side: str = "1p") -> list[str]:  # noqa: ANN001
         combo = window.side_boxes[side].engine_combo
@@ -97,6 +110,18 @@ class ExtraEnginesTest(unittest.TestCase):
             guide = self.module.GuideDialog(engine)
             self.addCleanup(guide.deleteLater)
             self.assertIn("組み立てる", guide.text.toPlainText())
+
+    def test_opened_from_the_registry_dialog(self) -> None:
+        window, _ext = self.make()
+        shown = [b.text() for b in window.findChildren(QtWidgets.QPushButton)]
+        self.assertNotIn("追加エンジン…", shown, "メイン画面にも入口が残っている")
+        (button,) = self.registry_buttons(window)
+        self.exe("lys").write_bytes(b"x")
+        opened: list = []
+        with patch.object(self.module.EnginesDialog, "exec", lambda dialog: opened.append(dialog.parent())):
+            button.click()
+        self.assertEqual(opened, [button.window()])
+        self.assertIn("lys", self.listed(window), "開いた時に、組み立ててあるエンジンを見つけていない")
 
     def test_build_from_dialog_lists_engine_without_restart(self) -> None:
         window, ext = self.make()
@@ -175,8 +200,8 @@ class ExtraEnginesTest(unittest.TestCase):
     def test_disabled_plugin_hides_button_and_engines(self) -> None:
         self.exe("lys").write_bytes(b"x")
         save_disabled({"extra_engines"})
-        window, ext = self.make()
-        self.assertTrue(ext.button.isHidden())
+        window, _ext = self.make()
+        self.assertEqual(self.registry_buttons(window), [])
         self.assertNotIn("lys", self.listed(window))
 
     def test_build_command_keeps_odd_folder_names(self) -> None:
@@ -197,11 +222,12 @@ class ExtraEnginesTest(unittest.TestCase):
 
     def test_english_covers_every_text(self) -> None:
         """画面の文言に、訳し忘れが無い。"""
-        _window, ext = self.make()
+        window, ext = self.make()
+        (button,) = self.registry_buttons(window)
         shutil.copytree(SOURCE.parent / "english", plugin_dir() / "english", ignore=shutil.ignore_patterns("__pycache__"))
         catalog = PluginManager.load().languages()["en"].catalog
         self.addCleanup(i18n.set_language, i18n.JA)
-        texts = [ext.button.text(), ext.button.toolTip(), "組み立てられません", *(p.name for p in PluginManager.load().plugins[1:])]
+        texts = [button.text(), button.toolTip(), "組み立てられません", *(p.name for p in PluginManager.load().plugins[1:])]
         dialog = self.dialog(ext)
         for names in NAMES.values():
             dialog.rows[names[0]].build_btn.click()

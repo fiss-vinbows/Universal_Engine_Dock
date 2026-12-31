@@ -1,6 +1,6 @@
 """追加エンジンのプラグイン(標準): 公開されている思考エンジンを、利用者の PC で組み立てて使えるようにする。
 
-メイン画面に「追加エンジン…」のボタンを足す。押すと、エンジンごとに説明・組み立てた状態・「組み立てる」などの並ぶ画面を開く。
+「エンジンの登録」画面に「公開エンジンを組み立てる…」のボタンを足す。押すと、エンジンごとに説明・組み立てた状態・「組み立てる」などの並ぶ画面を開く。
 組み立てたエンジンは、起動し直さなくても思考エンジンの一覧に並ぶ(「エンジンの登録」に同じ名前があれば、登録の方を使う)。
 
 配布物にはエンジンの本体と実行ファイルを入れない(手元で組み立てたものは tools/build_exe.py の PLUGIN_IGNORE で除く)。
@@ -223,11 +223,11 @@ class EngineRow(QtWidgets.QWidget):
 
 
 class EnginesDialog(QtWidgets.QDialog):
-    """「追加エンジン」画面。"""
+    """公開エンジンの組み立ての画面。"""
 
     def __init__(self, builds: Builds, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("追加エンジン")
+        self.setWindowTitle("公開エンジンの組み立て")
         root = QtWidgets.QVBoxLayout(self)
         intro = QtWidgets.QLabel(
             "公開されている思考エンジンを、この PC で組み立てて使えるようにします。エンジンの本体は同梱していません。\n"
@@ -253,7 +253,7 @@ class EnginesDialog(QtWidgets.QDialog):
         scroll.setWidget(body)
         root.addWidget(scroll, 1)
         row = QtWidgets.QHBoxLayout()
-        hint = QtWidgets.QLabel("自分で用意したエンジンは、メイン画面の「エンジンの登録…」から足せます。")
+        hint = QtWidgets.QLabel("自分で用意したエンジンは、「思考エンジンの登録」の「追加…」から足せます。")
         hint.setStyleSheet("color: gray;")
         row.addWidget(hint, 1)
         close = QtWidgets.QPushButton("閉じる")
@@ -270,27 +270,26 @@ class EnginesDialog(QtWidgets.QDialog):
 
 
 class EnginesExtension(Extension):
-    """メイン画面に「追加エンジン…」のボタンを足し、組み立てたエンジンを一覧に出す。"""
+    """「エンジンの登録」画面に「公開エンジンを組み立てる…」のボタンを足し、組み立てたエンジンを一覧に出す。"""
 
     def install(self, window) -> None:  # noqa: ANN001
         self.window = window
         self.builds = Builds(window)
         self.builds.changed.connect(self._list_engines)
-        self.button = QtWidgets.QPushButton("追加エンジン…")
-        self.button.setToolTip("公開されている思考エンジン(ghoti・lys・lemon-tea-2)を組み立てて、使えるようにします")
-        self.button.clicked.connect(self._open)
-        window.add_tool_widget(self.button)
 
-    def refresh(self, window, enabled: bool) -> None:  # noqa: ANN001
-        self.button.setVisible(enabled)
+    def engine_dialog(self, window, dialog) -> None:  # noqa: ANN001, ARG002
+        button = QtWidgets.QPushButton("公開エンジンを組み立てる…")
+        button.setToolTip("公開されている思考エンジン(ghoti・lys・lemon-tea-2)を組み立てて、使えるようにします")
+        button.clicked.connect(lambda _checked=False: self._open(dialog))
+        dialog.add_tool_widget(button)
 
     def stopped(self, window) -> None:  # noqa: ANN001
         # 支援モードの間に組み立て終わった分。止め終わってから一覧を作り直す
         QtCore.QTimer.singleShot(0, self.builds, self._list_engines)
 
-    def _open(self) -> None:
+    def _open(self, parent: QtWidgets.QWidget) -> None:
         self._list_engines()  # 手で build.bat を実行した分・exe を写した分も、開いた時に見つける
-        dialog = EnginesDialog(self.builds, self.window)
+        dialog = EnginesDialog(self.builds, parent)
         dialog.exec()
         dialog.deleteLater()
         self._list_engines()
@@ -316,7 +315,7 @@ PLUGIN = Plugin(
     id="extra_engines",
     name="追加エンジン",
     description="公開されている思考エンジン(ぷよの ghoti・lys、テトリスの lemon-tea-2)を使えるようにします。"
-                "メイン画面の「追加エンジン…」で組み立てると、思考エンジンの一覧に並びます",
+                "メイン画面の「エンジンの登録…」にある「公開エンジンを組み立てる…」で組み立てると、思考エンジンの一覧に並びます",
     engines=LISTED,
     translations={"en": Catalog(entries=_load_english())},
     extension=EnginesExtension,

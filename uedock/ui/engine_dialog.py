@@ -102,6 +102,10 @@ class EngineRegistryDialog(QtWidgets.QDialog):
         self.restore_button.clicked.connect(self._restore)
         row.addWidget(self.restore_button)
         layout.addLayout(row)
+        # プラグインの拡張が足す項目の置き場(add_tool_widget)
+        self._tool_layout = QtWidgets.QHBoxLayout()
+        self._tool_layout.addStretch(1)
+        layout.addLayout(self._tool_layout)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel
         )
@@ -110,6 +114,10 @@ class EngineRegistryDialog(QtWidgets.QDialog):
         layout.addWidget(box)
         self.resize(640, 360)
         self._refresh()
+
+    def add_tool_widget(self, widget: QtWidgets.QWidget) -> None:
+        """プラグインの拡張が、この画面に項目を足す(Extension.engine_dialog)。"""
+        self._tool_layout.insertWidget(self._tool_layout.count() - 1, widget)
 
     def current_game(self) -> str:
         return self.game_combo.currentData() or ""

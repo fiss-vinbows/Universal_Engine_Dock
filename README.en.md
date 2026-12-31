@@ -73,10 +73,10 @@ The bundled engines are YamaNEKO (Puyo) and KasugAI (Tetris), both under the MIT
 The two bundled engines are also in the list of registered engines, so when a new version comes out, you can replace the executable with "Change…".
 For Tetris, [Cold Clear 2](https://github.com/MinusKelvin/cold-clear-2) is confirmed to work without any changes
 ([how to register it](docs/ENGINE_SPEC.en.md#using-cold-clear-2)).
-[lemon-tea-2](https://github.com/citrus610/lemon-tea-2) (MIT License) can be used after you build it from "Extra engines…" in the main window
+[lemon-tea-2](https://github.com/citrus610/lemon-tea-2) (MIT License) can be used after you build it from "Register engines…" → "Build published engines…" in the main window
 ([steps](docs/ENGINE_SPEC.en.md#using-lemon-tea-2)). The engine itself is not included.
 For Puyo, [ghoti](https://github.com/morioprog/ghoti) and [lys](https://github.com/citrus610/lys) (both MIT License) can be used after you build them
-from the same "Extra engines…" window ([steps](docs/ENGINE_SPEC.en.md#using-ghoti-and-lys)). The engines themselves are not included.
+from the same "Build published engines…" window ([steps](docs/ENGINE_SPEC.en.md#using-ghoti-and-lys)). The engines themselves are not included.
 YamaNEKO uses the core of [ama](https://github.com/citrus610/ama) (MIT License) for board handling
 and needs a CPU with BMI2 instructions (roughly 4th-gen Intel Core or later, or AMD Ryzen or later).
 

@@ -7,6 +7,7 @@ Extension を1つずつ作り、有効なものだけを次の時に呼ぶ。ど
 - install(window): メイン画面を作った後。window.add_side_widget(side, widget)・window.add_tool_widget(widget) で項目を足せる。
   プラグインの思考エンジン(Plugin.engines)の中身を変えた時は window.engines_changed() を呼ぶ(一覧を出し直す)
 - refresh(window, enabled): プラグインの有効・無効が変わった後(足した項目の見せ方を変える)
+- engine_dialog(window, dialog): 「エンジンの登録」画面を開く直前。dialog.add_tool_widget(widget) で、画面に項目を足せる(開くたびに作る)
 - prepare(window, requests): 支援モードを始める直前。始められない理由を返すと始めない。始めるものの一覧を差し替えてもよい(下の説明)
 - started(window, sessions) / stopped(window): 支援モードを始めた後・終えた後
 
@@ -47,6 +48,9 @@ class Extension:
 
     def refresh(self, window: Any, enabled: bool) -> None:
         """プラグインの有効・無効が変わった後に呼ぶ(enabled はこのプラグインが有効か)。"""
+
+    def engine_dialog(self, window: Any, dialog: Any) -> None:
+        """「エンジンの登録」画面(uedock/ui/engine_dialog.py)を開く直前に呼ぶ。"""
 
     def prepare(self, window: Any, requests: list) -> str | None:
         """支援モードを始める直前(思考エンジンの起動より前)。requests は [(GameMode, AssistRequest)]。始められない理由を返すと始めない。

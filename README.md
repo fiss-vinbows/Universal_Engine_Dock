@@ -75,9 +75,9 @@ Universal Engine Dock は、**ゲームとエンジンの間の口を揃える**
 同梱の2つも登録の一覧に入っているので、エンジンの新しい版が出た時は「変更…」で実行ファイルを差し替えられます。
 テトリスは、[Cold Clear 2](https://github.com/MinusKelvin/cold-clear-2) が、手を加えずそのまま動くことを確かめています
 ([登録のしかた](docs/ENGINE_SPEC.md#cold-clear-2-を使う))。
-[lemon-tea-2](https://github.com/citrus610/lemon-tea-2)(MIT License)は、メイン画面の「追加エンジン…」で組み立てると使えます
+[lemon-tea-2](https://github.com/citrus610/lemon-tea-2)(MIT License)は、メイン画面の「エンジンの登録…」→「公開エンジンを組み立てる…」で組み立てると使えます
 ([手順](plugins/extra_engines/lemon-tea-2/README.md))。エンジンの本体は配布物に入っていません。
-ぷよは、[ghoti](https://github.com/morioprog/ghoti) と [lys](https://github.com/citrus610/lys)(どちらも MIT License)を、同じ「追加エンジン…」で
+ぷよは、[ghoti](https://github.com/morioprog/ghoti) と [lys](https://github.com/citrus610/lys)(どちらも MIT License)を、同じ「エンジンの登録…」→「公開エンジンを組み立てる…」で
 組み立てると使えます([ghoti の手順](plugins/extra_engines/ghoti/README.md)・[lys の手順](plugins/extra_engines/lys/README.md))。こちらも本体は配布物に入っていません。
 YamaNEKO は、盤面処理に [ama](https://github.com/citrus610/ama) の core(MIT License)を使っています。
 動かすには BMI2 命令のある CPU(Intel は第4世代 Core 以降、AMD は Ryzen 以降が目安)が要ります。

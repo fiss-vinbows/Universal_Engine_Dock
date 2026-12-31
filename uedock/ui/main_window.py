@@ -858,6 +858,8 @@ class MainWindow(QtWidgets.QWidget):
 
     def _open_engines(self) -> None:
         dialog = EngineRegistryDialog(self.registry, self.modes, self._reserved_engine_names(), self)
+        for ext in self.active_extensions():
+            ext.engine_dialog(self, dialog)
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.registry.engines = dialog.engines
             self.registry.bundled = list(dict.fromkeys(self.registry.bundled + sorted(dialog.restored)))
