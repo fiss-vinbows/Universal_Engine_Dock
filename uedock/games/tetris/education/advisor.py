@@ -226,6 +226,50 @@ class _AheadLine:
         return None
 
 
+class _ReaderStart:
+    """読み筋用のエンジンを裏のスレッドで起動する(起動して最初の返事が来るまで、画面を待たせない)。"""
+
+    def __init__(self, start_engine, positions: list[tuple]) -> None:
+        """start_engine: エンジンを起動する関数。positions: これまでの手番の局面(起動したら渡す)。"""
+        self._start_engine, self._positions = start_engine, positions
+        self._lock = threading.Lock()  # 起動し終えるのと、要らなくなるのが重なっても、必ずどちらかが閉じる
+        self._cancelled = False
+        self._engine, self._error = None, None
+        self.done = threading.Event()
+        threading.Thread(target=self._run, name="education_reader", daemon=True).start()
+
+    def _run(self) -> None:
+        engine = error = None
+        try:
+            engine = self._start_engine()
+            for position in self._positions:
+                engine.start_thinking(*position)
+        except Exception as exc:  # noqa: BLE001 - take で伝える
+            _close_quietly(engine)
+            engine, error = None, exc
+        with self._lock:
+            unwanted = self._cancelled
+            if not unwanted:
+                self._engine, self._error = engine, error
+        if unwanted:
+            _close_quietly(engine)
+        self.done.set()
+
+    def take(self):  # noqa: ANN202
+        """起動したエンジン(done の後に呼ぶ)。起動できなかった時は、その例外を出す。"""
+        engine, self._engine = self._engine, None
+        if engine is None:
+            raise self._error or RuntimeError("読み筋用のエンジンは、もう渡してある")
+        return engine
+
+    def cancel(self) -> None:
+        """要らなくなった。起動の途中なら、起動し終えた時に裏で閉じる。"""
+        with self._lock:
+            self._cancelled = True
+            engine, self._engine = self._engine, None
+        _close_quietly(engine)
+
+
 @dataclass
 class _OpenerTrack:
     """進行中の開幕テンプレ(1つの図)と次に置く手の位置。座標は20行。"""
@@ -530,6 +574,7 @@ class Advisor:
     _replay_started: float = 0.0  # この手番の読み筋を読み始めた時刻
     _replay_plan: list | None = None  # 読み筋用のエンジンを使えない時に代わりに使う、応答に付いてきた先の手
     _engine_log: list = field(default_factory=list)  # 今のエンジンに渡した局面を順に並べたもの(手番の開始時点の Snapshot, start_thinking の引数)
+    _reader_start: _ReaderStart | None = None  # 裏で起動している途中の、読み筋用のエンジン
     _reader: object = None  # 読み筋の2手目からを尋ねるエンジン(読んでいる間だけ動かす)
     _replay_done: bool = False  # 最終手まで確かめた(または、これ以上続かない)
     # 手番(固定した数) → AIの読み筋と、エンジンが返した狙いの文。大きな消し(TSD など)があれば撃ち終えるまで、読み筋どおりに
@@ -1671,8 +1716,8 @@ class Advisor:
             return
         self._show_partial(state, now)
         try:
-            self._ask_next(replay)
-            self._replay_settle = _Settle(now, LINE_SETTLE_SEC)
+            if self._ask_next(replay):
+                self._replay_settle = _Settle(now, LINE_SETTLE_SEC)
         except Exception:  # noqa: BLE001
             self._reader_lost(state)
 
@@ -1694,17 +1739,24 @@ class Advisor:
         self._reading_key = (self._turn_key, AI_ID)
         self._reading = self._make_reading(state, self._replay, self._ai_aim, pending=not done)
 
-    def _ask_next(self, replay: LineReplay) -> None:
-        """読み筋の先の局面を、読み筋用のエンジンに渡して次の手を尋ねる。
+    def _ask_next(self, replay: LineReplay) -> bool:
+        """読み筋の先の局面を、読み筋用のエンジンに渡して次の手を尋ねる。まだ起動している途中なら、何もせずに False。
 
         提示に使うエンジンには渡さない。エンジンは受け取った盤面の変わり方から定跡の進み具合を数えるので、
         まだ置いていない局面を渡すと、図から外れたとみなして定跡をやめてしまう。
         """
         if self._reader is None:
-            self._reader = self._engine.twin()
-            for _snap, position in self._engine_log:  # 定跡の進み具合を、提示に使うエンジンと同じにする
-                self._reader.start_thinking(*position)
+            if self._reader_start is None:
+                # これまでの局面も渡して、定跡の進み具合を、提示に使うエンジンと同じにする
+                self._reader_start = _ReaderStart(self._engine.twin, [position for _snap, position in self._engine_log])
+                if not self.pc_async:
+                    self._reader_start.done.wait()
+            if not self._reader_start.done.is_set():
+                return False
+            start, self._reader_start = self._reader_start, None
+            self._reader = start.take()
         self._reader.start_thinking(*_line_position(replay))
+        return True
 
     def _reader_lost(self, state: GameState) -> None:
         """読み筋用のエンジンを使えない: まだ1手目だけなら応答の先の手で代え、途中ならそこで終える。"""
@@ -1716,6 +1768,9 @@ class Advisor:
             self._show_line(state, done=True)
 
     def _close_reader(self) -> None:
+        start, self._reader_start = self._reader_start, None
+        if start is not None:
+            start.cancel()
         reader, self._reader = self._reader, None
         _close_quietly(reader)
 

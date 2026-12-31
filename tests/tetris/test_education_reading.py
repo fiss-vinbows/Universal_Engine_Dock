@@ -483,6 +483,75 @@ class AdvisorReadingTest(unittest.TestCase):
         self.assertEqual(engine.twins[1].started[:2], engine.started, "次の手番では、置いた手までの局面を渡し直す")
 
 
+class SlowStartEngine(ScriptedEngine):
+    """gate が立つまで、twin の起動が終わらないエンジン。"""
+
+    def __init__(self, *answers, **kwargs) -> None:
+        super().__init__(*answers, **kwargs)
+        self.gate = threading.Event()
+
+    def twin(self) -> ScriptedEngine:
+        self.gate.wait(20)
+        return super().twin()
+
+
+class ReaderStartTest(unittest.TestCase):
+    """画面で使う時(pc_async)は、読み筋用のエンジンを裏で起動し、その間も更新を止めない。"""
+
+    def _start(self, line, pieces: str = "OOOOOIO") -> tuple[SlowStartEngine, Advisor, GameState]:
+        engine = SlowStartEngine(_move(("O", 0, 0), ("O", 2, 0)), _move(("O", 4, 0)), line=line)
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False, reading_enabled=True, pc_async=True, prefetch_enabled=False)
+        self.addCleanup(advisor.close)
+        self.addCleanup(engine.gate.set)
+        state = _practice(pieces)
+        began = time.monotonic()
+        readings = _run(advisor, state)
+        self.assertLess(time.monotonic() - began, 10, "起動を待って止まった")
+        self.assertEqual((len(readings[-1].steps), readings[-1].pending), (1, True), "起動を待つ間は、読めた所までを出す")
+        self.assertIsNotNone(advisor._reader_start)
+        return engine, advisor, state
+
+    def test_line_continues_after_the_engine_started(self) -> None:
+        engine, advisor, state = self._start([_move(("O", 2, 0)), _move(("O", 4, 0))])
+        engine.gate.set()
+        self.assertTrue(advisor._reader_start.done.wait(20))
+        last = _run(advisor, state, 10.0)[-1]
+        self.assertEqual((len(last.steps), last.pending), (3, False))
+        (reader,) = engine.twins
+        self.assertEqual(reader.started[0], engine.started[0], "これまでの局面を渡していない")
+        self.assertTrue(reader.closed)
+
+    def test_engine_started_too_late_is_closed_and_not_used(self) -> None:
+        for close in (False, True):  # 起動の途中で次の手を置いた / 画面を閉じた
+            with self.subTest(close=close):
+                engine, advisor, state = self._start([_move(("O", 2, 0))])
+                old = advisor._reader_start
+                if close:
+                    advisor.close()
+                else:
+                    state.hard_drop()
+                    advisor.update(state, now=10.0)
+                    self.assertIsNone(advisor.reading(state), "前の手番の読み筋が残っている")
+                self.assertIsNone(advisor._reader_start)
+                engine.gate.set()
+                self.assertTrue(old.done.wait(20))
+                self.assertEqual([t.closed for t in engine.twins], [True], "要らなくなったエンジンが残っている")
+
+    def test_finished_but_unused_engine_is_closed(self) -> None:
+        engine, advisor, _state = self._start([_move(("O", 2, 0))])
+        engine.gate.set()
+        self.assertTrue(advisor._reader_start.done.wait(20))
+        advisor.close()
+        self.assertEqual([t.closed for t in engine.twins], [True])
+
+    def test_failed_start_uses_the_first_answer(self) -> None:
+        engine, advisor, state = self._start(None)
+        engine.gate.set()
+        self.assertTrue(advisor._reader_start.done.wait(20))
+        last = _run(advisor, state, 10.0)[-1]
+        self.assertEqual((len(last.steps), last.pending), (2, False), "1手目の応答に付いてきた先の手で代えていない")
+
+
 class FollowLineTest(unittest.TestCase):
     """大きな消し(TSD など)のある読み筋は、撃ち終えるまで、そのとおりに置いている間は出し続ける。"""
 
