@@ -47,6 +47,22 @@ class TestFindGameWindow(unittest.TestCase):
         # ぷよぷよeスポーツの PC 版はタイトルが「Puyo Puyo Champions」のことがある
         self.assertEqual(find_game_window(windows=[_entry("Puyo Puyo Champions", "", hwnd=5)]).hwnd, 5)
 
+    def test_other_programs_are_not_the_game(self) -> None:
+        # ブラウザーのタイトルにゲームの名前が入っていて、ブラウザーをゲームと取り違えた(2026-12-31)
+        for title, exe in (
+            ("ぷよぷよテトリス2 実況 - YouTube - Google Chrome", "chrome.exe"),
+            ("Puyo Puyo Champions on Steam", "msedge.exe"),
+            ("PuyoPuyoTetris2", "explorer.exe"),  # 同じ名前のフォルダー
+            ("PuyoPuyoTetris2 - メモ帳", ""),  # 実行ファイル名を読めなくても、名前を含むだけなら違う
+        ):
+            with self.subTest(title=title, exe=exe):
+                self.assertIsNone(find_game_window(windows=[_entry(title, exe)]))
+        for exe in ("puyopuyotetris2.exe", "puyopuyochampions.exe"):
+            self.assertIsNotNone(find_game_window(windows=[_entry("別の題名", exe)]))
+        # 一覧から自分で選んだ物は、どのプログラムでも使う(ゲームの画面を映すソフトなど)
+        saved = SavedWindow(exe="viewer.exe")
+        self.assertIsNotNone(find_game_window(saved, [_entry("画面", "viewer.exe")]))
+
     def test_is_esports_title(self) -> None:
         from uedock.capture.game_window import is_esports_title
 

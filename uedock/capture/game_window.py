@@ -19,9 +19,11 @@ from pathlib import Path
 from ..paths import config_dir
 from .screen_capture import CaptureRegion
 
-GAME_EXE_NAMES = ("puyopuyotetris2.exe",)
+# ゲームの実行ファイル(Steam 版のぷよぷよテトリス2・ぷよぷよeスポーツ)
+GAME_EXE_NAMES = ("puyopuyotetris2.exe", "puyopuyochampions.exe")
 # ウィンドウのタイトル(実機では「PuyoPuyoTetris2」。ぷよぷよeスポーツは「Puyo Puyo Champions」のことがある)
-GAME_TITLE_KEYS = ("puyopuyotetris2", "ぷよぷよテトリス2", "puyopuyochampions", "ぷよぷよeスポーツ")
+# 実行ファイル名を読めない時だけ使う
+GAME_TITLES = ("puyopuyotetris2", "ぷよぷよテトリス2", "puyopuyochampions", "ぷよぷよeスポーツ")
 # ぷよぷよeスポーツ(ぷよぷよだけのゲーム。テトリスは無い)のタイトル
 ESPORTS_TITLE_KEYS = ("puyopuyochampions", "ぷよぷよeスポーツ")
 # メイン画面の「ゲームのウィンドウを検出」で一覧から選んだウィンドウ(実行ファイル名とタイトル)。次からはこれでも探す
@@ -79,8 +81,8 @@ def normalize_title(title: str) -> str:
 
 
 def is_game_title(title: str) -> bool:
-    norm = normalize_title(title)
-    return any(key in norm for key in GAME_TITLE_KEYS)
+    """タイトルがゲームの名前そのものか(「〜 実況 - YouTube」のように、名前を含むだけの物は違う)。"""
+    return normalize_title(title) in {normalize_title(name) for name in GAME_TITLES}
 
 
 def is_esports_title(title: str) -> bool:
@@ -90,8 +92,13 @@ def is_esports_title(title: str) -> bool:
 
 
 def is_game_window(title: str, exe: str, saved: SavedWindow | None = None) -> bool:
-    """ゲームのウィンドウか(決め打ちのタイトル・実行ファイル名か、利用者が選んだもの)。"""
-    return is_game_title(title) or exe in GAME_EXE_NAMES or (saved is not None and saved.matches(title, exe))
+    """ゲームのウィンドウか(ゲームの実行ファイルか、利用者が選んだもの)。
+
+    タイトルで見分けるのは、実行ファイル名を読めない時だけ。ブラウザーでゲームの動画や記事を開くと、タイトルに
+    ゲームの名前が入るので、タイトルでも探すとブラウザーをゲームと取り違える(2026-12-31)。
+    """
+    known = exe in GAME_EXE_NAMES if exe else is_game_title(title)
+    return known or (saved is not None and saved.matches(title, exe))
 
 
 def content_rect(width: int, height: int, reference: tuple[int, int]) -> tuple[float, float, float]:
@@ -349,7 +356,7 @@ def list_windows() -> list[WindowEntry]:
 
 
 def find_game_window(saved: SavedWindow | None = None, windows: list[WindowEntry] | None = None) -> GameWindow | None:
-    """表示中のぷよぷよテトリス2 のウィンドウ(実行ファイル名・タイトル、または利用者が選んだもの)。複数あれば一番大きいもの。
+    """表示中のゲームのウィンドウ(is_game_window)。複数あれば一番大きいもの。
     Windows 以外・見つからない時は None。windows はテスト用(既定は list_windows())。"""
     if saved is None:
         saved = load_saved_window()
