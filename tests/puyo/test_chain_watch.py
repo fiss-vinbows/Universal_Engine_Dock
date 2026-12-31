@@ -310,6 +310,35 @@ class ToldValueTest(unittest.TestCase):
         self.finish(1, 0)
         self.assertEqual(self.told, [])
 
+    def boards_logged(self, replayed: int, final: int, *totals: int) -> list[str]:
+        """始めの再現が replayed 点、ゲームが final 点の1連鎖で、記録した盤面。"""
+        lines: list[str] = []
+        self.w._write = lines.append
+        before, seen = grid(["RRR..."]), grid(["RRRR.."])
+        self.w._settled_before = before
+        self.w._recent.extend([(1.0, before), (1.03, seen), (1.07, seen)])
+        self.me.chain_before = seen
+        self.replay(1, replayed)
+        self.start()
+        for value in totals:
+            self.total(value)
+        self.finish(1, final)
+        return [x for x in lines if "盤面の記録" in x]
+
+    def test_boards_are_logged_when_the_score_was_wrong(self) -> None:
+        """点数が外れた連鎖は、読んだ盤面を1回だけ記録する(2026-12-31: 1連鎖 100点が 40点だった理由が、記録から分からなかった)。"""
+        logged = self.boards_logged(100, 40, 40)
+        self.assertEqual(len(logged), 1)
+        self.assertIn("再現に使った盤面", logged[0])
+        self.assertEqual(logged[0].count("に読んだ盤面"), 2)  # 同じ盤面は1回
+        self.assertEqual(logged[0].splitlines()[-1].split(), ["RRR...", "RRR...", "RRRR..", "RRRR.."])
+
+    def test_boards_are_not_logged_when_the_score_was_right(self) -> None:
+        self.assertEqual(self.boards_logged(40, 40, 40), [])
+
+    def test_boards_are_not_logged_for_the_all_clear_bonus(self) -> None:
+        self.assertEqual(self.boards_logged(40, 40, 2140), [])
+
     def test_a_chain_that_stopped_is_finished(self) -> None:
         """試合の決着と重なり、次の組ぷよが出ない連鎖(2026-12-31: 1連鎖 40点を約16秒、連鎖中と知らせ続けた)。"""
         self.replay(1, 40)
@@ -376,14 +405,28 @@ class PlacedTest(unittest.TestCase):
              ((3, 0, "R"), (2, 1, "Y")), ((5, 0, "B"), (3, 1, "Y")), ((4, 0, "R"), (4, 1, "G")))
     AFTER = (("B", "Y"), ("G", "Y"), ("B", "G"))
 
-    def play(self, taught, matches: int = 1) -> list:  # noqa: ANN001
-        """MOVES の対局を matches 回続けて流し、最後の対局の連鎖中に知らせた値を返す。taught: 教える手番。"""
+    # 2026-12-31 の実機の 14連鎖 121,070点。手番34 で5列目の13段目に青が入る。それを忘れると 117,470点になる
+    BIG = ("40Y50Y 51Y52G 53Y54P 00G01P 41G42G 10G20Y 21Y11Y 02P03Y 04B05Y 12P13Y 06Y07Y 30G31P 08B09Y 55G56G 14B15P 16B17B 22G23Y "
+           "24B25P 18Y0AP 32B33G 26P27B 57B43P 0BY0CG 34Y35G 58Y59Y 44Y45P 28P36G 29B19Y 37Y38P 46B47G 48B39P 49Y5AB 4AG5BG 5CG "
+           "4BG4CB 2AG1AB 1BP1CP 3AG3BP")
+
+    TOLD = [(14, 121070, True), (14, 121070, False)]
+
+    @staticmethod
+    def moves(text: str) -> list:
+        """「列・段(16進)・色」を並べた手。"""
+        return [[(int(m[i]), int(m[i + 1], 16), m[i + 2]) for i in range(0, len(m), 3)] for m in text.split()]
+
+    def play(self, taught, matches: int = 1, moves=MOVES, expected=(3, 1000), spoil=None) -> list:  # noqa: ANN001
+        """moves の対局を matches 回続けて流し、最後の対局の連鎖中に知らせた値を返す。taught: 教える手番。
+        spoil(手番, 点滅で消えて見える時か, 盤面): 読み取った盤面を、演出で読み違えたように変える。"""
         screen = SimpleNamespace(cells=grid([]), nexts=(), score=ScoreReading(total=0))
         w = SideWatch("1p", SimpleNamespace(read=lambda *_a: screen.score), lambda _text: None)
         w.begin(0.0)
         player = SimpleNamespace(geometry=lambda: None, next_rects=(0, 1))
         colors = chain_watch.COLOR_LETTERS
-        pairs = [(colors[b[2]], colors[a[2]]) for a, b in self.MOVES] + [(colors[a], colors[b]) for a, b in self.AFTER]
+        # 1マスだけの手は、もう1個が14段目で消えた手(色は青とする)
+        pairs = [(colors[m[1][2]] if len(m) > 1 else "blue", colors[m[0][2]]) for m in moves] + [(colors[a], colors[b]) for a, b in self.AFTER]
         t, told = 0.0, []
 
         def show(cells, seconds: float, turn: int, falling=None) -> None:  # noqa: ANN001
@@ -397,16 +440,22 @@ class PlacedTest(unittest.TestCase):
                 told.extend(w.take_news())
                 t += 1 / FPS
 
-        reading = lambda *_a, **_k: SimpleNamespace(  # noqa: E731
-            cells=[row[:] for row in screen.cells], pending_garbage=0, eyeless_cells=frozenset(), banner_score=0.0)
+        def reading(*_a, **_k) -> SimpleNamespace:
+            cells = [row[:] for row in screen.cells]
+            if spoil is not None:
+                spoil(turn, popping, cells)
+            return SimpleNamespace(cells=cells, pending_garbage=0, eyeless_cells=frozenset(), banner_score=0.0)
+
+        turn, popping = -1, False
         with patch.object(chain_watch, "read_board", reading), \
                 patch.object(chain_watch, "read_next", lambda _f, rect, _o: screen.nexts[rect]):
             for _match in range(matches):
                 board = grid([])
                 screen.score = ScoreReading(total=0)
+                turn = -1
                 show(board, 1.6, -1)  # 盤面が1秒空なら、新しい試合とみなす
                 told.clear()
-                for turn, cells in enumerate(self.MOVES):
+                for turn, cells in enumerate(moves):
                     show(board, 0.1, turn, pairs[turn][1])
                     if turn in taught:
                         w.learn(turn, chain_watch.read_placement(cells))
@@ -419,18 +468,53 @@ class PlacedTest(unittest.TestCase):
                     popped = [row[:] for row in board]
                     for r, c in poppable_cells(board):
                         popped[r][c] = "empty"
+                    popping = k == 0
                     show(popped, 0.1, turn)
                     show(board, 0.1, turn)
                     screen.score = ScoreReading(step=(40, 1))
                     show(popped, 0.4, turn)
+                    popping = False
                     board, k, total = step[0], k + 1, total + step[1]
                     screen.score = ScoreReading(total=total)
                     show(board, 0.4, turn)
-        self.assertEqual((k, total), (3, 1000))
+        self.assertEqual((k, total), expected)
         return told
 
     def test_a_taught_hidden_puyo_is_counted_from_the_start(self) -> None:
         self.assertEqual(self.play(range(len(self.MOVES)))[0], (3, 1000, True))
+
+    def test_a_hidden_puyo_is_kept_when_the_board_is_misread(self) -> None:
+        """13段目に入れた手の相方が、演出で読めないままでも、13段目を忘れない(2026-12-31: 14連鎖 121,070点を 117,470点と出した)。"""
+        def spoil(turn: int, _popping: bool, cells: list) -> None:
+            if turn >= 34:
+                cells[1][4] = "empty"
+
+        moves = self.moves(self.BIG)
+        self.assertEqual(self.play(range(len(moves)), moves=moves, expected=(14, 121070), spoil=spoil), self.TOLD)
+
+    def test_a_chain_is_told_when_the_flash_is_not_seen(self) -> None:
+        """点滅を読めず、消えた後に気づいた連鎖も、教わった手から値を出す(2026-12-31: 13連鎖の間、連鎖中とだけ知らせた)。"""
+        def spoil(turn: int, popping: bool, cells: list) -> None:
+            if turn == len(moves) - 1 and popping:  # 点滅の間は、消えるぷよを残し、上の方の色を読み違える
+                cells[2][0] = "purple"
+                for r, c in poppable_cells(placed):
+                    cells[r][c] = placed[r][c]
+
+        moves = self.moves(self.BIG)
+        placed = grid([])
+        for m in moves:
+            for x, y, color in m:
+                placed[12 - y][x] = chain_watch.COLOR_LETTERS[color]
+        self.assertEqual(self.play(range(len(moves)), moves=moves, expected=(14, 121070), spoil=spoil), self.TOLD)
+
+    def test_a_puyo_lost_in_the_flash_is_restored(self) -> None:
+        """点滅の間に2つの列の上が欠けて見えても、教わった手で直す(2026-12-31: 4連鎖 3,080点を 10連鎖 44,720点と出した)。"""
+        def spoil(turn: int, _popping: bool, cells: list) -> None:
+            if turn >= 36:
+                cells[1][1] = cells[2][5] = cells[1][5] = "empty"
+
+        moves = self.moves(self.BIG)
+        self.assertEqual(self.play(range(len(moves)), moves=moves, expected=(14, 121070), spoil=spoil), self.TOLD)
 
     def test_hands_are_used_in_the_next_match_too(self) -> None:
         """前の試合の最後の手番を、次の試合の始めに当てはめない(2026-12-31: 手番0 を手番40 に直し、その試合の手を使えなかった)。"""

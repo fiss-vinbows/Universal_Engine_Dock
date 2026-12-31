@@ -601,6 +601,10 @@ class PlayerTracker:
     _noted_hint: object = None  # _pending_hidden に移した手がかり(同じものを二度使わない)
     # 今と1つ前の手番の置いた手を、本当に置いた物として教わっている(提案ではない)。13段目に入ったかを推測しない
     placement_taught: bool = False
+    # 置いた手を教わっている時だけ使う(支援モードでは空のまま): 教わった手で13段目に入った色(列 → 色)と、
+    # 確定盤面に教わった手を今の手番まで順に置いた盤面。発火の時に演出で画面を読み違えても、発火直前の盤面が分かる
+    taught_hidden: dict[int, str] = field(default_factory=dict)
+    taught_board: list[list[str]] | None = None
     carry: int = 0  # 攻撃の端数点
     # おじゃま1個に必要な点。端数点の余りに使う。
     # 正しくは連鎖を起こした時点の値だが、連鎖の終わりの値で計算する(連鎖の途中で区切りをまたいだ時だけ数点ずれる)
@@ -688,7 +692,8 @@ class PlayerTracker:
                 self.chain_bonus = self.all_clear
                 self.all_clear = False
                 # 読めないマス(13段目・出現位置)のぷよを補う
-                self.chain_before = self._correct_by_placement(self._restore_invisible(self._with_expected_hidden(board)))
+                self.chain_before = self._correct_by_taught(
+                    self._correct_by_placement(self._restore_invisible(self._with_expected_hidden(board))))
                 self.chain_before_source = "flash_frame"
                 self.chain_observed = None
                 self.chain_expected = simulate_chain(self.chain_before)
@@ -764,6 +769,23 @@ class PlayerTracker:
         if (lost and extra) or misread > FLASH_MAX_MISREAD:
             return board
         return placed
+
+    def _correct_by_taught(self, board: list[list[str]]) -> list[list[str]]:
+        """点滅の直前の盤面を、教わった手で作った盤面(taught_board)に直す。教わっていなければ、そのまま返す。
+        見えたぷよの所に、作った盤面でも必ずぷよがあり、違う列が FLASH_MAX_MISREAD までの時だけ直す(おじゃまが降った後や、
+        教わった所と違う所に置いた時は、余るマスができるので直さない)。
+        2026-12-31: 演出で2個欠けた盤面から、4連鎖 3,080点を 10連鎖 44,720点と再現した。"""
+        taught = self.taught_board
+        if taught is not None and poppable_cells(taught):
+            if all(taught[r][c] != EMPTY for r in range(1, ROWS) for c in range(COLS) if board[r][c] != EMPTY):
+                if sum(any(taught[r][c] != board[r][c] for r in range(1, ROWS)) for c in range(COLS)) <= FLASH_MAX_MISREAD:
+                    return [row[:] for row in taught]
+        missing = [c for c, color in self.taught_hidden.items() if board[0][c] not in (color, GARBAGE) and board[1][c] != EMPTY]
+        if missing:
+            board = [row[:] for row in board]
+            for c in missing:
+                board[0][c] = self.taught_hidden[c]
+        return board
 
     def _note_placement(self) -> None:
         """操作中の組ぷよが置かれた(出現を見た): 確定した手の置き場所に13段目があれば、取り込みまで覚える。"""
@@ -1419,7 +1441,11 @@ class PlayerTracker:
                     self.all_clear = False  # 連鎖で全消しボーナスは消費される
                     self._recent_boards.clear()
                     trigger = self._trigger_candidate
-                    if trigger is not None and 0.0 <= snap.t - trigger[1] <= TRIGGER_CANDIDATE_MAX_AGE_SECONDS:
+                    if self.taught_board is not None and poppable_cells(self.taught_board):
+                        self.chain_before = [row[:] for row in self.taught_board]
+                        self.chain_before_source = "taught_placement"
+                        self.chain_expected = simulate_chain(self.chain_before)
+                    elif trigger is not None and 0.0 <= snap.t - trigger[1] <= TRIGGER_CANDIDATE_MAX_AGE_SECONDS:
                         self.chain_before = [row[:] for row in trigger[0]]
                         self.chain_before_source = "observed_trigger_candidate"
                         self.chain_expected = simulate_chain(self.chain_before)
