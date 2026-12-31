@@ -310,6 +310,38 @@ class ToldValueTest(unittest.TestCase):
         self.finish(1, 0)
         self.assertEqual(self.told, [])
 
+    def test_a_chain_that_stopped_is_finished(self) -> None:
+        """試合の決着と重なり、次の組ぷよが出ない連鎖(2026-12-31: 1連鎖 40点を約16秒、連鎖中と知らせ続けた)。"""
+        self.replay(1, 40)
+        self.start()
+        self.total(40)
+        for _ in range(35):
+            self.tick()
+        self.assertEqual(self.told, [(1, 40, True)])  # まだ動くかもしれない
+        for _ in range(10):
+            self.tick()
+        self.assertEqual(self.told, [(1, 40, True), (1, 40, False)])
+        for _ in range(20):
+            self.tick()
+        self.assertEqual(self.told, [(1, 40, True), (1, 40, False), None])
+        self.finish(1, 40)  # 後から追跡が終わりを見つけても、もう一度は知らせない
+        for _ in range(25):
+            self.tick()
+        self.assertEqual(self.told, [(1, 40, True), (1, 40, False), None])
+        self.told.clear()
+        self.replay(2, 360, 40)  # 次の連鎖は、いつもどおり知らせる
+        self.start()
+        self.assertEqual(self.told, [(2, 360, True)])
+
+    def test_a_chain_with_steps_left_is_not_finished(self) -> None:
+        """点数欄を読めない間は、途中の点数で終わりにしない。"""
+        self.replay(3, 1000, 40, 360)
+        self.start()
+        self.total(40)
+        for _ in range(60):
+            self.tick()
+        self.assertEqual(self.told, [(3, 1000, True)])
+
     def test_the_rest_of_a_confirmed_chain_does_not_replace_the_result(self) -> None:
         """追跡が最後の段だけを別の連鎖と見ていても、確定した結果を消さない(2026-12-31: 16連鎖 128,700点 → 1連鎖 40点)。"""
         self.start()

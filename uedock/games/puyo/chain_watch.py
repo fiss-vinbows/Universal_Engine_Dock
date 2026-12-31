@@ -72,6 +72,9 @@ CATCH_UP_SEC = 0.15
 CATCH_UP_TURNS = 3
 # 試合の切り替わりを見つけた時、教わった手番がこれより後なら、前の試合の物として捨てる(次の試合の初手は、先に届いていることがある)
 FIRST_TURNS = 2
+# 連鎖中に、ゲームの点数も盤面の段も、この秒数動かなければ、連鎖は終わったとする。試合の決着と重なると、次の組ぷよが出ないので
+# 追跡は終わりを見つけられない(2026-12-31: 1連鎖 40点を約16秒、連鎖中と知らせ続けた)。実機の段の間隔は、長くて約2.4秒
+CHAIN_STILL_SEC = 4.0
 # placed で渡す色の文字
 COLOR_LETTERS = {"R": "red", "G": "green", "B": "blue", "Y": "yellow", "P": "purple"}
 
@@ -130,6 +133,9 @@ class SideWatch(ChainFireMeter):
         self._news: list[Fire | None] = []  # まだ渡していない、知らせる値(古い順)
         self._sure: tuple[int, int] | None = None  # 今の連鎖で知らせた (連鎖数, 点数)
         self._doubt = False  # 知らせた値が外れていた。この連鎖は、終わりまで連鎖中とだけ知らせる
+        self._moved: tuple | None = None  # 最後に動いた時の (数えている連鎖, 点数の合計, 段数)
+        self._moved_at = 0.0
+        self._over: int | None = None  # 動かなくなったので終わったとした連鎖の点数
         self._settled_key: tuple | None = None
         self._settled = False
         if self._last_placed > FIRST_TURNS:
@@ -187,7 +193,7 @@ class SideWatch(ChainFireMeter):
         super()._on_self_chain_start()
         if self._self_fire is self._self_fire_first:  # 追跡が途中で区切った連鎖の続きではない
             self._sure, self._doubt = None, False
-        self._closed = False
+        self._closed, self._over, self._moved = False, None, None
         me = self.trackers["self"]
         if self._placements or self._hinted is not None:
             now = "あり" if self._hinted is not None and self._hinted[0] == me.turn else "なし"
@@ -195,6 +201,8 @@ class SideWatch(ChainFireMeter):
 
     def _on_fire_changed(self, who: str) -> None:
         # ゲームの点数で確定した値は、すぐ次の連鎖の値に置き換わることがあるので、ここで受け取る
+        if self._self_fire is not None and self._self_fire[1] == self._over:
+            return  # もう知らせた結果
         if self._self_fire is not None and not self._self_fire[2] and self._self_fire[1] >= MIN_STEP_SCORE:
             self._tell(self._self_fire)
             # 確定した後に追跡が見ている残りは、同じ連鎖の最後の段(2026-12-31: 16連鎖 128,700点を、0.2秒で1連鎖 40点に変えた)
@@ -295,7 +303,11 @@ class SideWatch(ChainFireMeter):
         if fire is None:
             self._tell(None)
             return
+        if self._over is not None and self._now >= self._self_fire_end:
+            self._tell(None)
         if self._closed:
+            return
+        if fire[2] and self._stopped():
             return
         steps, score, firing = int(fire[0]), int(fire[1]), bool(fire[2])
         counting = self._scores["self"].chain
@@ -317,6 +329,30 @@ class SideWatch(ChainFireMeter):
                 self._tell((steps, score, False))
         elif not shown_result:
             self._tell(None)
+
+    def _stopped(self) -> bool:
+        """連鎖中のまま動かなくなっていれば、結果を知らせて True。"""
+        counted = self._scores["self"].chain
+        if counted is None:
+            return False
+        now = (id(counted), counted.now, self.trackers["self"].chain_steps)
+        if now != self._moved:
+            self._moved, self._moved_at = now, self._now
+            return False
+        score = counted.actual
+        if self._now - self._moved_at < CHAIN_STILL_SEC or score < MIN_STEP_SCORE:
+            return False
+        if self._sure is not None and not self._doubt:
+            if score not in (self._sure[1], self._sure[1] + ALL_CLEAR_SCORE):
+                return False  # まだ段が残っている(点数欄を読めていない)
+            steps = self._sure[0]
+        else:
+            steps = max(1, counted.score_steps)
+        self._log(f"[{self._now:7.2f}s] 連鎖中のまま {CHAIN_STILL_SEC:g}秒動かないので、終わったとする")
+        self._tell((steps, score, False))
+        self._self_fire_end = self._now + FIRE_RESULT_HOLD_SEC
+        self._over, self._closed = score, True
+        return True
 
     def _has_evidence(self, steps: int, score: int) -> bool:
         """本物の連鎖か。試合の終わりに盤面が消えるのも、追跡には再現できない1連鎖に見える。"""
