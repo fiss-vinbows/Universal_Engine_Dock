@@ -4,7 +4,7 @@
 前提: venv に pyinstaller が入っていること。同梱する思考エンジンなどが、並べて置いたリポジトリでビルド済みであること
     - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の重み・styles.toml・weights.json
     - YamaNEKO: ../Puyo-YamaNEKO/engine/bin/yamaneko-bridge.exe と ../Puyo-YamaNEKO/weights/ の重み
-    - 継続パフェの計算(pc-odds): ../Tetris/native/pc-odds/target/release/pc-odds.exe
+    - 継続パフェの計算(pc-odds): ../TetrisAI/native/pc-odds/target/release/pc-odds.exe
 同じく、このリポジトリの中のパフェ探索(pc-search)がビルド済みであること(native/pc-search で cargo build --release)
 ama と Cold Clear 2 は同梱しない。
 
@@ -60,7 +60,7 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "config" / "weights" / "fenrir.toml", "kasugai/fenrir.toml"),
     # 打ち方 alice の重み(KasugAI v1.3.1 Alice。最初の設定で使う)
     (WORK / "TetrisAI" / "config" / "weights" / "alice.toml", "kasugai/alice.toml"),
-    (WORK / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
+    (WORK / "TetrisAI" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # このリポジトリの中のもの(ライセンスは本体と同じ GPL v3。外部のライブラリは使っていない)
     (ROOT / "native" / "pc-search" / "target" / "release" / "pc-search.exe", "pc-search/pc-search.exe"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
@@ -83,7 +83,7 @@ VERSION_FILE = ROOT / "build" / "version_info.txt"  # spec が読む
 # 同梱する思考エンジンなどのライセンス文: (並べて置いたリポジトリのファイル, licenses/ での名前)
 ENGINE_LICENSES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "LICENSE", "KasugAI-LICENSE.txt"),
-    (WORK / "Tetris" / "LICENSE", "pc-odds-LICENSE.txt"),
+    (WORK / "TetrisAI" / "native" / "pc-odds" / "LICENSE", "pc-odds-LICENSE.txt"),
     (WORK / "Puyo-YamaNEKO" / "LICENSE", "YamaNEKO-LICENSE.txt"),
     # YamaNEKO の盤面処理は ama の core を使う(MIT。許諾文の同梱が条件)
     (WORK / "Puyo-YamaNEKO" / "third_party" / "ama_core" / "LICENSE", "YamaNEKO-ama-LICENSE.txt"),

@@ -46,7 +46,7 @@ KASUGAI_WEIGHTS = (_KASUGAI_DEV / "config" / "weights" if KASUGAI_EXE.is_relativ
 # 無ければ並べて置いたビルド結果
 COLD_CLEAR_EXE = bundled_engine(
     "cold-clear-2/cold-clear-2.exe",
-    app_root().parent / "Tetris" / "external" / "cold-clear-2" / "target" / "release" / "cold-clear-2.exe",
+    app_root().parent / "TetrisAI" / "external" / "cold-clear-2" / "target" / "release" / "cold-clear-2.exe",
 )
 # Cold Clear 2 の初心者向けの評価設定(TSS とミニスピンの加点を外したもの。ColdClearClient.__init__ 参照)
 COLD_CLEAR_CONFIG = resource_root() / "assets" / "cold_clear_beginner.json"

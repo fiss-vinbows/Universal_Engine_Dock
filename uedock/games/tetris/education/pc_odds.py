@@ -33,7 +33,7 @@ from uedock.paths import app_root
 # 継続パフェの成功率の計算プログラム。配布物では engines/pc-odds/ に置く。
 # ソースから起動した時に engines/ に無ければ、並べて置いたビルド結果を使う。無ければ継続パフェの候補が出ないだけ
 PC_ODDS_EXE = bundled_engine(
-    "pc-odds/pc-odds.exe", app_root().parent / "Tetris" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe"
+    "pc-odds/pc-odds.exe", app_root().parent / "TetrisAI" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe"
 )
 
 MAX_UNKNOWN = 5  # 見えない部分は5個まで(HOLDが空のパフェ直後は5個要る)
