@@ -226,8 +226,8 @@ class _AheadLine:
         return None
 
 
-class _ReaderStart:
-    """読み筋用のエンジンを裏のスレッドで起動する(起動して最初の返事が来るまで、画面を待たせない)。"""
+class _EngineStart:
+    """もう1つのエンジン(読み筋用・一手戻した時の替え)を裏のスレッドで起動する(起動して最初の返事が来るまで、画面を待たせない)。"""
 
     def __init__(self, start_engine, positions: list[tuple]) -> None:
         """start_engine: エンジンを起動する関数。positions: これまでの手番の局面(起動したら渡す)。"""
@@ -236,7 +236,7 @@ class _ReaderStart:
         self._cancelled = False
         self._engine, self._error = None, None
         self.done = threading.Event()
-        threading.Thread(target=self._run, name="education_reader", daemon=True).start()
+        threading.Thread(target=self._run, name="education_engine", daemon=True).start()
 
     def _run(self) -> None:
         engine = error = None
@@ -259,7 +259,7 @@ class _ReaderStart:
         """起動したエンジン(done の後に呼ぶ)。起動できなかった時は、その例外を出す。"""
         engine, self._engine = self._engine, None
         if engine is None:
-            raise self._error or RuntimeError("読み筋用のエンジンは、もう渡してある")
+            raise self._error or RuntimeError("起動したエンジンは、もう渡してある")
         return engine
 
     def cancel(self) -> None:
@@ -513,6 +513,8 @@ class Advisor:
     # 自動選択でテンプレよりAIを優先する(パフェは優先のまま)
     prefer_ai: bool = False
     _engine: object = None
+    _restart: _EngineStart | None = None  # 一手戻した時に、裏で起動している途中の替えのエンジン
+    _restart_log: list = field(default_factory=list)  # _restart に渡した局面(_engine_log の最初の部分)
     _engine_failed: bool = False
     # 候補欄・推奨欄に出すAIの名前(set_engineで切り替える)
     ai_label: str = AI_LABEL
@@ -574,7 +576,7 @@ class Advisor:
     _replay_started: float = 0.0  # この手番の読み筋を読み始めた時刻
     _replay_plan: list | None = None  # 読み筋用のエンジンを使えない時に代わりに使う、応答に付いてきた先の手
     _engine_log: list = field(default_factory=list)  # 今のエンジンに渡した局面を順に並べたもの(手番の開始時点の Snapshot, start_thinking の引数)
-    _reader_start: _ReaderStart | None = None  # 裏で起動している途中の、読み筋用のエンジン
+    _reader_start: _EngineStart | None = None  # 裏で起動している途中の、読み筋用のエンジン
     _reader: object = None  # 読み筋の2手目からを尋ねるエンジン(読んでいる間だけ動かす)
     _replay_done: bool = False  # 最終手まで確かめた(または、これ以上続かない)
     # 手番(固定した数) → AIの読み筋と、エンジンが返した狙いの文。大きな消し(TSD など)があれば撃ち終えるまで、読み筋どおりに
@@ -610,6 +612,9 @@ class Advisor:
 
     def _close_engine(self) -> None:
         self._close_reader()
+        restart, self._restart = self._restart, None
+        if restart is not None:
+            restart.cancel()
         engine, self._engine = self._engine, None
         self._engine_log = []
         _close_quietly(engine)
@@ -680,6 +685,8 @@ class Advisor:
             if self._requested_at is None:
                 # 読み筋の続きを出している間も局面は渡す(エンジンは盤面の変わり方から定跡の進み具合を数える)
                 self._start_engine(state, now)
+            if self._restart is not None and self._restart.done.is_set():
+                self._finish_restart(now)
             if self._ai_ahead is not None and self._ai_ahead.done.is_set():
                 self._take_ahead(state)
                 self._follow_line(state)
@@ -1464,14 +1471,14 @@ class Advisor:
 
     # ---- CC2 ----
     def _start_engine(self, state: GameState, now: float) -> None:
-        engine = self._get_engine()
-        if engine is None:
+        if self._get_engine() is None:
             return
         # 盤面・操作ミノ・HOLD・NEXT5まで(将来配列は渡さない)・HOLD済みか
         position = (board_state_for_engine(state), state.current, state.hold, list(state.visible_next()), state.hold_used)
         try:
-            engine = self._rewind_engine(state)
-            engine.start_thinking(*position)
+            self._rewind_engine(state)
+            if self._restart is None:  # 起動し直している途中なら、起動し終えた時に渡す
+                self._engine.start_thinking(*position)
             self._engine_log.append((state.turn_start, position))
             self._requested_at = now
             self._settle = _Settle(now, SETTLE_SEC)
@@ -1479,28 +1486,51 @@ class Advisor:
         except Exception as exc:  # noqa: BLE001
             self._fail(exc)
 
-    def _rewind_engine(self, state: GameState):  # noqa: ANN202
-        """一手戻した時は、同じ指定でエンジンを起動し直し、残っている手番の局面を渡し直す。返り値は使うエンジン。
+    def _rewind_engine(self, state: GameState) -> None:
+        """一手戻した時は、同じ指定でエンジンを起動し直し、残っている手番の局面を渡し直す。
 
         エンジンは盤面の変わり方から定跡の進み具合を数えるので、ブロックの減った盤面をそのまま渡すと、
         図から外れたとみなして定跡をやめてしまう。
+        画面で使う時(pc_async)は裏で起動し、_finish_restart で替える。
         """
         turns = {id(snap) for snap in (*state.history, state.turn_start)}
         kept = [entry for entry in self._engine_log if id(entry[0]) in turns]
         if len(kept) == len(self._engine_log):
-            return self._engine
+            return
+        self._engine_log = kept
+        if self._restart is not None:
+            given = self._restart_log
+            if len(kept) >= len(given) and all(a is b for a, b in zip(kept, given)):
+                return  # 起動の途中でまた戻したが、渡してある局面はそのまま使える
+            self._restart.cancel()
+        self._restart = _EngineStart(self._engine.twin, [position for _snap, position in kept])
+        self._restart_log = list(kept)
+        if not self.pc_async:
+            self._restart.done.wait()
+            self._finish_restart(0.0)
+
+    def _finish_restart(self, now: float) -> None:
+        """起動し直したエンジンに替え、起動している間に進んだ手番の局面を渡す。"""
+        restart, self._restart = self._restart, None
+        later = self._engine_log[len(self._restart_log) :]
+        self._restart_log = []
         try:
-            engine = self._engine.twin()
+            engine = restart.take()
         except Exception:  # noqa: BLE001 - 起動し直せなければ、今のエンジンで続ける
-            return self._engine
-        self._close_engine()
-        self._engine, self._engine_log = engine, kept
-        for _snap, position in kept:
-            engine.start_thinking(*position)
-        return engine
+            pass
+        else:
+            old, self._engine = self._engine, engine
+            _close_quietly(old)
+        try:
+            for _snap, position in later:
+                self._engine.start_thinking(*position)
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+            return
+        self._settle = _Settle(now, SETTLE_SEC)  # 考え始めたのは今から
 
     def _poll_engine(self, state: GameState, now: float) -> Recommendation | None:
-        if self._engine is None:
+        if self._engine is None or self._restart is not None:  # 起動し直している間の古いエンジンの答えは使わない
             return None
         try:
             move = self._engine.poll_suggestion(state.current)
@@ -1748,7 +1778,7 @@ class Advisor:
         if self._reader is None:
             if self._reader_start is None:
                 # これまでの局面も渡して、定跡の進み具合を、提示に使うエンジンと同じにする
-                self._reader_start = _ReaderStart(self._engine.twin, [position for _snap, position in self._engine_log])
+                self._reader_start = _EngineStart(self._engine.twin, [position for _snap, position in self._engine_log])
                 if not self.pc_async:
                     self._reader_start.done.wait()
             if not self._reader_start.done.is_set():

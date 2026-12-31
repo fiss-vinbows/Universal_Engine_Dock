@@ -552,6 +552,90 @@ class ReaderStartTest(unittest.TestCase):
         self.assertEqual((len(last.steps), last.pending), (2, False), "1手目の応答に付いてきた先の手で代えていない")
 
 
+class UndoRestartTest(unittest.TestCase):
+    """画面で使う時(pc_async)は、一手戻した時のエンジンの起動し直しも裏で行う。"""
+
+    def _start(self, line=()) -> tuple[SlowStartEngine, Advisor, GameState]:
+        """3手置いて2手戻し、替えのエンジンの起動を待っている所。"""
+        engine = SlowStartEngine(line=line if line is None else list(line))
+        advisor = Advisor(engine_factory=lambda: engine, opener_enabled=False, pc_async=True, prefetch_enabled=False)
+        self.addCleanup(advisor.close)
+        self.addCleanup(engine.gate.set)
+        state = _practice("OIOIOIOIOIOI")
+        for i in range(3):
+            advisor.update(state, now=float(i))
+            state.hard_drop()
+        advisor.update(state, now=3.0)
+        state.undo()
+        state.undo()
+        began = time.monotonic()
+        advisor.update(state, now=4.0)
+        self.assertLess(time.monotonic() - began, 10, "起動を待って止まった")
+        self.assertIsNotNone(advisor._restart)
+        return engine, advisor, state
+
+    def _finish(self, engine: SlowStartEngine, advisor: Advisor, state: GameState, now: float) -> None:
+        start = advisor._restart
+        engine.gate.set()
+        self.assertTrue(start.done.wait(20))
+        advisor.update(state, now=now)
+        self.assertIsNone(advisor._restart)
+
+    def test_engine_is_replaced_after_it_started(self) -> None:
+        engine, advisor, state = self._start()
+        engine.answers = [_move(("O", 0, 0))] * 9
+        for i in range(5):
+            self.assertIsNone(advisor.update(state, now=5.0 + i), "戻す前のエンジンの答えを出している")
+        self.assertEqual(engine.boards, [0, 4, 8, 12], "戻した盤面を、前のエンジンに渡している")
+        self._finish(engine, advisor, state, 10.0)
+        (again,) = engine.twins
+        self.assertIs(advisor._engine, again)
+        self.assertEqual((engine.closed, again.boards), (True, [0, 4, 4]))
+        self.assertEqual(advisor.status, "AIが考えています…")
+        again.replayed, again.answers = 0, [None, None, _move(("I", 0, 0))]
+        advisor.update(state, now=11.0)
+        rec = advisor.update(state, now=12.0)
+        self.assertEqual(rec.piece, "I", "替えた後に答えが出ない")
+
+    def test_turns_played_while_starting_are_given_afterwards(self) -> None:
+        engine, advisor, state = self._start()
+        for i in range(2):
+            state.hard_drop()
+            advisor.update(state, now=5.0 + i)
+        self._finish(engine, advisor, state, 10.0)
+        self.assertEqual([t.boards for t in engine.twins], [[0, 4, 4, 8, 12]], "起動している間の手番が抜けた")
+
+    def test_undo_again_while_starting(self) -> None:
+        engine, advisor, state = self._start()
+        first = advisor._restart
+        state.hard_drop()
+        advisor.update(state, now=5.0)
+        state.undo()  # 起動を始めた後の手番だけを戻す: 同じエンジンを待つ
+        advisor.update(state, now=6.0)
+        self.assertIs(advisor._restart, first)
+        state.undo()  # 渡してある手番まで戻す: 起動し直す
+        advisor.update(state, now=7.0)
+        self.assertIsNot(advisor._restart, first)
+        self._finish(engine, advisor, state, 10.0)
+        self.assertTrue(first.done.wait(20))
+        self.assertEqual(sorted((t.closed, t.boards) for t in engine.twins), [(False, [0, 0]), (True, [0, 4])])
+        self.assertEqual(advisor._engine.boards, [0, 0])
+
+    def test_failed_start_keeps_the_current_engine(self) -> None:
+        engine, advisor, state = self._start(line=None)
+        self._finish(engine, advisor, state, 10.0)
+        self.assertIs(advisor._engine, engine)
+        self.assertEqual((engine.closed, engine.boards), (False, [0, 4, 8, 12, 4]))
+
+    def test_closing_while_starting_leaves_no_engine(self) -> None:
+        engine, advisor, _state = self._start()
+        start = advisor._restart
+        advisor.close()
+        engine.gate.set()
+        self.assertTrue(start.done.wait(20))
+        self.assertEqual(([t.closed for t in engine.twins], engine.closed), ([True], True))
+
+
 class FollowLineTest(unittest.TestCase):
     """大きな消し(TSD など)のある読み筋は、撃ち終えるまで、そのとおりに置いている間は出し続ける。"""
 
