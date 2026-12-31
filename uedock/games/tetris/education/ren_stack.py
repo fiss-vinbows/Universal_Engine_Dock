@@ -88,7 +88,7 @@ def best_move(board, current: str, hold: str | None, nexts: list[str], can_hold:
     seeded = sum(1 for _r, c in board if c in WELL) >= SEED_CELLS
 
     def moves(b, piece):
-        for cells in lock_positions(b, piece)[0]:
+        for cells in sorted(lock_positions(b, piece)[0]):  # 同点の時に選ぶ手を決めておく(native_search.py の Rust 版と同じ順)
             if any(r < HIDDEN_ROWS for r, _c in cells) or seeded and any(c in WELL for _r, c in cells):
                 continue
             yield cells

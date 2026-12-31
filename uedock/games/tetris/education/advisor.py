@@ -43,14 +43,14 @@ from uedock.games.tetris.engine.openers import (
     TD_TEMPLATE_NAMES,
     TDTD_DISCARDS,
 )
+from uedock.games.tetris.education.native_search import best_ren_stack, best_six_three, find_path_min_soft, find_ren_plan
 from uedock.games.tetris.education.pc_odds import best_odds_move
 from uedock.games.tetris.education import ren_stack
-from uedock.games.tetris.education.ren_native import find_ren_plan
 from uedock.games.tetris.education.pc_process import PcSearchProcess
 from uedock.games.tetris.education.pc_search import TIMEOUT, PCStep, find_perfect_clear, has_tetris
 from uedock.games.tetris.education.reading import UNKNOWN, LineReplay, LineStep, PlannedMove, Reading, build_reading
-from uedock.games.tetris.education.six_three import WELL_COL, best_move
-from uedock.games.tetris.engine.srs_reach import difficulty_mark, find_path, find_path_min_soft, perform_path
+from uedock.games.tetris.education.six_three import WELL_COL
+from uedock.games.tetris.engine.srs_reach import difficulty_mark, find_path, perform_path
 
 # エンジン(KasugAI)は読みを広げながら、その時点の最善手を答え続ける。答えがこの時間(秒)変わらなければ決める。
 # 1手目は同じミノの間ずっと提示するので長めに待つ。読み筋の2手目からは、見えているミノが減って早く固まる
@@ -809,11 +809,11 @@ class Advisor:
                 not state.hold_used,
             )
             if not self.pc_async:
-                self._s63_rec = self._s63_recommendation(state, best_move(*args))
+                self._s63_rec = self._s63_recommendation(state, best_six_three(*args))
                 return self._s63_rec
             if self._executor is None:
                 self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="education_search")
-            self._s63_future = self._executor.submit(best_move, *args)
+            self._s63_future = self._executor.submit(best_six_three, *args)
             self.s63_pending = True
             return None
         if self._s63_future.done():
@@ -993,7 +993,7 @@ class Advisor:
                 return None
             if self._ren_rec is not None and (self._ren_tall or self._ren_started()):
                 return None
-        move = ren_stack.best_move(board, state.current, state.hold, list(state.visible_next()), not state.hold_used)
+        move = best_ren_stack(board, state.current, state.hold, list(state.visible_next()), not state.hold_used)
         if move is None:
             return None
         use_hold = move.use_hold and not state.hold_used

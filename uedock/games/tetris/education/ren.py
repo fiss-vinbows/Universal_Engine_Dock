@@ -20,11 +20,11 @@ import random
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from uedock.games.tetris.education import gamepad, keybindings
-from uedock.games.tetris.education.ren_native import find_ren_plan
+from uedock.games.tetris.education.native_search import find_path_min_soft, find_ren_plan
 from uedock.games.tetris.education.ren_search import RenPlan
 from uedock.games.tetris.education.rules import COLS, GARBAGE, NEXT_VISIBLE, ROWS, GameState, PieceSequence
 from uedock.games.tetris.engine.openers import known_sequence
-from uedock.games.tetris.engine.srs_reach import find_path_min_soft, lock_positions
+from uedock.games.tetris.engine.srs_reach import lock_positions
 
 WELL = range(3, 7)  # 中央4列(左から4〜7列目)
 SIDES = tuple(c for c in range(COLS) if c not in WELL)

@@ -1,6 +1,6 @@
-//! パーフェクトクリア(パフェ)と、REN を続ける手順の探索。標準入力の1行を1つの依頼として読み、答えを1行ずつ返す。
+//! テトリスの探索(パフェ・REN を続ける手順・6-3積み・中あけ積み・操作手順)。標準入力の1行を1つの依頼として読み、答えを1行ずつ返す。
 //!
-//! 呼び出す側は uedock/games/tetris/education/ の pc_native.py(パフェ)と ren_native.py(REN)。
+//! 呼び出す側は uedock/games/tetris/education/ の pc_native.py(パフェ)と native_search.py(それ以外)。
 //!
 //! 依頼: `pc 上限(ms) HOLDできるか(0/1) HOLD ミノの並び 盤面`(HOLD・並び・盤面は、空なら `-`)
 //! 答え: `none`(パフェなし)・`timeout`(時間切れ)・手順。手順は1手ごとに `ミノ` `HOLDを使うか(0/1)` `:` `4マス` を `;` でつなぐ
@@ -8,15 +8,26 @@
 //! 依頼: `ren HOLDできるか(0/1) HOLD ミノの並び 盤面`(中央4列で、毎手ラインを消して続ける手順)
 //! 答え: `none`(1手も続かない)か手順(形は pc と同じ)
 //!
+//! 依頼: `six_three …`・`ren_stack …`(後ろは ren と同じ。並びの先頭が操作ミノ)
+//! 答え: `none`(置けない)か `手 評価`(手の形は手順の1手と同じ)
+//!
+//! 依頼: `path 最後が回転か(0/1) ミノ 置く4マス 盤面`
+//! 答え: `none`(届かない)か `操作の並び ソフトドロップの区間の数`(操作は L 左・R 右・Z 左回転・X 右回転・D 下。操作が無ければ `-`)
+//!
+//! 依頼: `version`
+//! 答え: PROTOCOL(呼び出す側の PROTOCOL と違えば、古い exe なので使わない)
+//!
 //! 依頼: `reach ミノ 盤面`(届く置き場所の一覧。試験で使う)
 //! 答え: 4マスを `;` でつないだ物
 //!
 //! マスは22行座標の「行×10+列」で、`,` でつなぐ。読めない依頼の答えは `error`。
 
 mod board;
+mod path;
 mod pieces;
 mod ren;
 mod search;
+mod stack;
 
 use std::io::{BufRead, Write};
 use std::time::Duration;
@@ -24,6 +35,8 @@ use std::time::Duration;
 use board::{Board, COLS, Cells, ROWS, cells_of};
 use pieces::PIECES;
 use search::{Outcome, Request, Step, find};
+
+const PROTOCOL: &str = "2"; // 依頼・答えの形や、答えの中身を変えたら上げる
 
 fn pieces(text: &str) -> Option<Vec<u8>> {
     if text == "-" {
@@ -84,6 +97,25 @@ fn answer(line: &str) -> Option<String> {
             let steps = ren::find(&board(cells)?, &pieces(sequence)?, hold(held)?, can_hold == "1");
             Some(if steps.is_empty() { "none".to_owned() } else { steps_text(&steps) })
         }
+        [kind @ ("six_three" | "ren_stack"), can_hold, held, sequence, cells] => {
+            let sequence = pieces(sequence)?;
+            let (&current, nexts) = sequence.split_first()?;
+            let best = if kind == "six_three" { stack::best_six_three } else { stack::best_ren_stack };
+            Some(match best(&board(cells)?, current, hold(held)?, nexts, can_hold == "1") {
+                Some((step, score)) => format!("{} {score}", steps_text(&[step])),
+                None => "none".to_owned(),
+            })
+        }
+        ["path", spin, p, target, cells] => {
+            let mut target: Vec<u8> = target.split(',').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+            target.sort_unstable();
+            let goal = Cells::from_be_bytes(target.try_into().ok()?);
+            Some(match path::find(&board(cells)?, *pieces(p)?.first()?, goal, spin == "1") {
+                Some((ops, sections)) => format!("{} {sections}", if ops.is_empty() { "-" } else { &ops }),
+                None => "none".to_owned(),
+            })
+        }
+        ["version"] => Some(PROTOCOL.to_owned()),
         ["reach", p, cells] => {
             let mut out = Vec::new();
             board::placements(&board(cells)?, *pieces(p)?.first()?, 0, &mut out);

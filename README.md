@@ -171,7 +171,7 @@ venv\Scripts\pip install -r requirements.txt
 - `uedock/virtual_controller.py`・`uedock/key_relay.py` — 仮想コントローラーとキーボードからの中継(画面は `plugins/virtual_controller/`。仕様は [docs/VIRTUAL_CONTROLLER_SPEC.md](docs/VIRTUAL_CONTROLLER_SPEC.md))
 - `uedock/ui/` — メイン画面
 - `tests/` — テスト。`venv\Scripts\python -m unittest discover -s tests -t .`
-- `native/pc-search/` — Rust 製の、パフェと REN の手順の探索(テトリスのシミュレーターと支援モードが使う)
+- `native/pc-search/` — Rust 製の、テトリスの探索(パフェ・REN・積み方・操作手順。テトリスのシミュレーターと支援モードが使う)
 - `tools/build_exe.py` — 配布物の作成(使い方はファイルの先頭)
 
 ## ライセンスと出典
