@@ -245,9 +245,24 @@ class MainWindowTest(unittest.TestCase):
     def test_mode_buttons(self) -> None:
         window, _ = self.make()
         self.assertEqual([b.text() for b in window.simulator_buttons], ["ぷよのシミュレーターを開く"])
-        self.assertEqual(list(window.calibrate_buttons), ["tetris"])
+        self.assertEqual(list(window.calibrate_actions), ["tetris"], "用意の無いゲームモードがメニューに出ている")
+        self.assertEqual([a.text() for a in window.calibrate_menu.actions()], ["テトリス"])
         window.simulator_buttons[0].click()
         self.assertEqual(len(window._simulators), 1)
+
+    def test_calibrate_menu_opens_the_chosen_game(self) -> None:
+        window, _ = self.make()
+        opened: list[tuple[str, str]] = []
+        window.modes = {
+            key: GameMode(key, name, calibrate=lambda layout, parent, k=key: opened.append((k, layout)))
+            for key, name in (("puyo", "ぷよ"), ("tetris", "テトリス"))
+        }
+        window._rebuild_mode_buttons()
+        window._rebuild_mode_buttons()  # 作り直しても項目が重ならない
+        self.assertEqual([a.text() for a in window.calibrate_menu.actions()], ["ぷよ", "テトリス"])
+        for action in window.calibrate_menu.actions():
+            action.trigger()
+        self.assertEqual(opened, [("puyo", window.selection.layout), ("tetris", window.selection.layout)])
 
     def test_mixed_sides_start_and_stop(self) -> None:
         window, started = self.make()

@@ -56,11 +56,12 @@ class EngineSpec:
 
 @dataclass(frozen=True)
 class SimulatorEntry:
-    """メイン画面に出すシミュレーターのボタン1つ。"""
+    """メイン画面に出すシミュレーター1つ(タブか、別の窓を開くボタン)。"""
 
-    label: str  # ボタンの文字(「ぷよのシミュレーターを開く」など)
-    open: Callable[["QtWidgets.QWidget | None"], "QtWidgets.QWidget"]  # ウィンドウを作って返す(表示は呼んだ側)
-    # メイン画面の中に切り替えて出すか。オンなら、open が返す画面は back_requested(メイン画面へ戻る合図)と back_btn を持つ
+    label: str  # タブ・ボタンの文字(「ぷよのシミュレーター」など)
+    open: Callable[["QtWidgets.QWidget | None"], "QtWidgets.QWidget"]  # 画面を作って返す(表示は呼んだ側)
+    # メイン画面のタブに出すか(オフなら、ボタンを押すと別の窓で開く)。open は初めてタブを開いた時に1回だけ呼び、画面は使い回す。
+    # 画面は、隠れている間(hideEvent)は思考エンジンなどを止めること
     embedded: bool = False
 
 

@@ -153,10 +153,9 @@ ANALYSIS_WIDTH = 320  # AI解析の文の幅(px)
 class RenWindow(QtWidgets.QWidget):
     """無限中あけRENの画面。盤面の描画・キー/コントローラー入力はシミュレーターと共通の部品を使う。
 
-    メイン画面の中に入れて使う(1つの窓としても開ける)。中に入れた時は「戻る」ボタンが back_requested を出す。
+    メイン画面のタブに入れて使う(1つの窓としても開ける)。
     """
 
-    back_requested = QtCore.Signal()
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent, QtCore.Qt.WindowType.Window)
@@ -214,17 +213,6 @@ class RenWindow(QtWidgets.QWidget):
         center.addLayout(analysis)
         center.addStretch(1)
 
-        top = QtWidgets.QHBoxLayout()
-        self.back_btn = QtWidgets.QPushButton("← 戻る")
-        self.back_btn.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.back_btn.clicked.connect(lambda _checked=False: self.back_requested.emit())
-        self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
-        title = QtWidgets.QLabel("無限中あけREN")
-        title.setStyleSheet("font-weight: bold;")
-        top.addWidget(self.back_btn)
-        top.addWidget(title)
-        top.addStretch(1)
-
         buttons = QtWidgets.QHBoxLayout()
         self.shuffle_btn = QtWidgets.QPushButton("シャッフル(ミノ順・タネを変える)")
         self.retry_btn = QtWidgets.QPushButton("同じ配列でやり直す")
@@ -240,7 +228,6 @@ class RenWindow(QtWidgets.QWidget):
         buttons.insertStretch(2, 1)
 
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addLayout(top)
         layout.addLayout(center)
         layout.addLayout(buttons)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)

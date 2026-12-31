@@ -492,10 +492,9 @@ class MiniSwitch(QtWidgets.QAbstractButton):
 class PracticeWindow(QtWidgets.QWidget):
     """教育モードの練習画面。キー入力をrules.GameStateの操作へ変換する。
 
-    メイン画面の中に入れて使う(1つの窓としても開ける)。中に入れた時は「戻る」ボタンが back_requested を出す。
+    メイン画面のタブに入れて使う(1つの窓としても開ける)。
     """
 
-    back_requested = QtCore.Signal()
 
     def __init__(
         self, seed: int | None = None, parent: QtWidgets.QWidget | None = None, advisor: Advisor | None = None
@@ -573,12 +572,6 @@ class PracticeWindow(QtWidgets.QWidget):
 
     def _build_top_row(self) -> QtWidgets.QHBoxLayout:
         row = QtWidgets.QHBoxLayout()
-        self.back_btn = self._button("← 戻る", self.back_requested.emit)
-        self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
-        row.addWidget(self.back_btn)
-        title = QtWidgets.QLabel("テトリスのシミュレーター")
-        title.setStyleSheet("font-weight: bold;")
-        row.addWidget(title)
         row.addStretch(1)
         row.addWidget(self.status)
         return row

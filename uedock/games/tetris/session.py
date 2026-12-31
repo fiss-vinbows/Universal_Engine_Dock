@@ -41,7 +41,7 @@ from uedock.plugin_api import FEATURE_DEBUG_LOG
 WINDOW_WATCH_MS = 1000
 NO_POSITION_MESSAGE = (
     "テトリスの盤面の位置が分かりません。PC 版はウィンドウ表示で起動して「ゲームのウィンドウを検出」を、"
-    "キャプチャボードの映像は「テトリスのキャリブレーション」を実行してください"
+    "キャプチャボードの映像は「キャリブレーション」で「テトリス」を選んで実行してください"
 )
 NO_2P_POSITION_MESSAGE = "テトリスの 2P は、ゲームのウィンドウ(Steam 版)が見つかった時だけ支援できます"
 

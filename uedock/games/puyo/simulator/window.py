@@ -480,10 +480,9 @@ class PairsEditDialog(QtWidgets.QDialog):
 class SimulatorWindow(QtWidgets.QWidget):
     """シミュレーションモードの本体。
 
-    メイン画面の中に入れて使う(1つの窓としても開ける)。中に入れた時は「戻る」ボタンが back_requested を出す。
+    メイン画面のタブに入れて使う(1つの窓としても開ける)。
     """
 
-    back_requested = QtCore.Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -515,13 +514,7 @@ class SimulatorWindow(QtWidgets.QWidget):
         self._clock.start()
 
         self.status_label = QtWidgets.QLabel()
-        self.back_btn = self._button("← 戻る", lambda _checked=False: self.back_requested.emit())
-        self.back_btn.hide()  # 1つの窓として開いた時は、戻る先が無い
-        title = QtWidgets.QLabel("ぷよのシミュレーター")
-        title.setStyleSheet("font-weight: bold;")
         top = QtWidgets.QHBoxLayout()
-        top.addWidget(self.back_btn)
-        top.addWidget(title)
         top.addStretch(1)
         top.addWidget(self.status_label)
 

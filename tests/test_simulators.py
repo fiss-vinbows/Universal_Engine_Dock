@@ -1,4 +1,4 @@
-"""シミュレーターの登録(移植の段階4)のテスト。ぷよ・テトリス・無限中あけRENを、メイン画面の中で開いて戻る。"""
+"""シミュレーターの登録(移植の段階4)のテスト。ぷよ・テトリス・無限中あけRENを、メイン画面のタブで開いて戻る。"""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class RegistrationTest(unittest.TestCase):
 
 
 class EmbeddedTest(unittest.TestCase):
-    """どのシミュレーターも、メイン画面の中に切り替えて出す。戻っている間は止まり、開き直すと続きから。"""
+    """どのシミュレーターも、メイン画面のタブに出す。別のタブにいる間は止まり、開き直すと続きから。"""
 
     def _main_window(self):  # noqa: ANN202
         from uedock.plugin_loader import PluginManager
@@ -41,26 +41,66 @@ class EmbeddedTest(unittest.TestCase):
         return window
 
     def _open(self, window, label: str) -> QtWidgets.QWidget:  # noqa: ANN001
-        next(b for b in window.simulator_buttons if b.text() == label).click()
-        return window.pages.currentWidget()
+        tabs = window.tabs
+        tabs.setCurrentIndex(next(i for i in range(tabs.count()) if tabs.tabText(i) == label))
+        return window._embedded[label]
 
-    def test_every_simulator_opens_inside_and_keeps_the_size(self) -> None:
+    def test_every_simulator_opens_in_a_tab_and_keeps_the_size(self) -> None:
         from uedock.ui.main_window import INITIAL_SIZE
 
         window = self._main_window()
-        labels = [b.text() for b in window.simulator_buttons]
-        self.assertEqual(set(labels), {"ぷよのシミュレーター", "テトリスのシミュレーター", "無限中あけREN"})
-        for label in labels:
+        labels = [window.tabs.tabText(i) for i in range(window.tabs.count())]
+        self.assertEqual(labels, ["対戦モード", "一人用モード", "ぷよのシミュレーター", "テトリスのシミュレーター", "無限中あけREN"])
+        self.assertEqual(window._embedded, {}, "開く前から作っている(思考エンジンが動き出す)")
+        self.assertTrue(window.simulator_row.isHidden(), "タブにしたのにボタンも出ている")
+        for label in labels[2:]:
             with self.subTest(label):
                 page = self._open(window, label)
                 self.assertIs(page.window(), window, "別の窓で開いている")
-                self.assertFalse(page.back_btn.isHidden())
+                self.assertTrue(page.isVisible())
+                self.assertFalse(window.bottom_panel.isVisible(), "下の部分が盤面を狭めている")
+                self.assertIs(window.focusWidget(), page, "タブを開いてすぐにキーで操作できない")
                 _app.processEvents()
                 self.assertEqual((window.width(), window.height()), INITIAL_SIZE, "窓の大きさが変わった")
-                page.back_btn.click()
-                self.assertIs(window.pages.currentWidget(), window.home_page)
+                window.show_home()
+                _app.processEvents()
+                self.assertTrue(window.bottom_panel.isVisible())
+                self.assertFalse(page.isVisible())
+                self.assertEqual((window.width(), window.height()), INITIAL_SIZE, "戻ったら窓の大きさが変わった")
                 self.assertIs(self._open(window, label), page, "作り直している")
-                page.back_btn.click()
+                window.show_home()
+
+    def test_going_back_does_not_stretch_the_window(self) -> None:
+        """戻った時に、シミュレーターの古い最小の高さと下の部分の高さを足した大きさまで窓が伸びていた(2026-12-31)。"""
+        window = self._main_window()
+        window.bottom_panel.setMinimumHeight(214)  # 標準のプラグインが全部有効な時の、実際の高さ
+        height = window.height()
+        for label in ("ぷよのシミュレーター", "テトリスのシミュレーター", "無限中あけREN"):
+            with self.subTest(label):
+                self._open(window, label)
+                for _ in range(5):  # 配置の計算が落ち着いて、最小の高さが覚えられるまで待つ
+                    _app.processEvents()
+                window.tabs.setCurrentIndex(0)
+                for _ in range(5):
+                    _app.processEvents()
+                self.assertEqual(window.height(), height)
+
+    def test_simulator_tab_does_not_change_the_layout(self) -> None:
+        window = self._main_window()
+        window.tabs.setCurrentIndex(1)
+        self._open(window, "無限中あけREN")
+        self.assertEqual(window.selection.layout, "solo")
+        window.show_home()
+        self.assertEqual(window.tabs.currentIndex(), 1)
+
+    def test_removed_mode_removes_its_tab(self) -> None:
+        window = self._main_window()
+        ren = self._open(window, "無限中あけREN")
+        window.modes = {"puyo": window.modes["puyo"]}
+        window._rebuild_mode_buttons()
+        self.assertEqual([window.tabs.tabText(i) for i in range(window.tabs.count())], ["対戦モード", "一人用モード", "ぷよのシミュレーター"])
+        self.assertFalse(window.in_simulator())
+        self.assertFalse(ren.timer.isActive())
 
     def test_asks_before_closing_only_in_a_simulator(self) -> None:
         window = self._main_window()
@@ -74,7 +114,7 @@ class EmbeddedTest(unittest.TestCase):
         self.assertFalse(window.close(), "続けると答えたのに閉じた")
         self.assertEqual(asked, [False])
         self.assertTrue(window.isVisible() and page.isVisible() and page.pad_timer.isActive())
-        page.back_btn.click()
+        window.show_home()
         self.assertTrue(window.close())
         self.assertEqual(asked, [False], "メイン画面では尋ねない")
         window.show()
@@ -105,7 +145,7 @@ class EmbeddedTest(unittest.TestCase):
         window = self._main_window()
         page = self._open(window, "テトリスのシミュレーター")
         page.state.hard_drop()
-        page.back_btn.click()
+        window.show_home()
         self.assertFalse(page.pad_timer.isActive(), "見ていない間も考えている")
         self.assertIsNone(page.advisor._engine)
         self._open(window, "テトリスのシミュレーター")
@@ -119,7 +159,7 @@ class EmbeddedTest(unittest.TestCase):
         window = self._main_window()
         page = self._open(window, "無限中あけREN")
         game = page.game
-        page.back_btn.click()
+        window.show_home()
         self.assertFalse(page.timer.isActive())
         self._open(window, "無限中あけREN")
         self.assertIs(page.game, game)
@@ -133,7 +173,7 @@ class EmbeddedTest(unittest.TestCase):
         page._perform("drop")
         turn, threads = page.state.turn, list(page.advisors.values())
         self.assertEqual(turn, 1)
-        page.back_btn.click()
+        window.show_home()
         self.assertFalse(page._poll_timer.isActive(), "見ていない間もコントローラーを読んでいる")
         self.assertTrue(threads and all(t.isFinished() for t in threads), "見ていない間もエンジンが残っている")
         self._open(window, "ぷよのシミュレーター")

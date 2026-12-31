@@ -45,7 +45,7 @@ def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001
 def _open_practice(parent):  # noqa: ANN001, ANN202, ARG001
     from uedock.games.tetris.education.window import PracticeWindow
 
-    return PracticeWindow()  # メイン画面の中に入れて使い回す(戻って開き直しても続きから)
+    return PracticeWindow()  # メイン画面のタブに入れて使い回す(別のタブから戻っても続きから)
 
 
 def _open_ren(parent):  # noqa: ANN001, ANN202, ARG001

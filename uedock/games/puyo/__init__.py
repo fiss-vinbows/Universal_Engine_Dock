@@ -36,7 +36,7 @@ def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001
 
 
 def _open_simulator(parent):  # noqa: ANN001, ANN202, ARG001
-    """ぷよのシミュレーター。メイン画面の中に入れて使い回す(戻って開き直しても続きから)。"""
+    """ぷよのシミュレーター。メイン画面のタブに入れて使い回す(別のタブから戻っても続きから)。"""
     from .simulator.window import SimulatorWindow
 
     return SimulatorWindow()

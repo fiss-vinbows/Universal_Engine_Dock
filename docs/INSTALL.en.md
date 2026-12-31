@@ -42,7 +42,7 @@ If the SHA-256 does not match, do not use the file. Download it again from Relea
 
 ### Switch the display to English
 
-The app starts in Japanese. At the top right of the main window, choose "English" from "表示の言語 (Language):".
+The app starts in Japanese. At the lower right of the main window, choose "English" from "表示の言語 (Language):".
 The main window, settings, simulators and the display on top of the game change to English. Logs, settings files and some engine error messages stay in Japanese.
 
 ## 3. Start assist mode
@@ -76,7 +76,7 @@ Only the game's drawing area is recorded; other windows do not appear. Reading t
 
 ### Using a capture board
 
-If there is no game window, press "Puyo calibration (capture board)" or "Tetris calibration (capture board)" and click the positions of the board, hold, next and so on as guided.
+If there is no game window, press "Calibration (capture board)", choose "Puyo" or "Tetris", and click the positions of the board, hold, next and so on as guided.
 Depending on the colors and borders of the video, it may not be read correctly.
 
 ### Adding plugins

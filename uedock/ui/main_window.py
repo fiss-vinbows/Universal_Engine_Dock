@@ -37,6 +37,7 @@ from ..game_mode import (
     SIDE_LABELS,
     AssistSession,
     GameMode,
+    SimulatorEntry,
     all_modes,
 )
 from ..obs_output import ObsOutput
@@ -264,53 +265,15 @@ class MainWindow(QtWidgets.QWidget):
         self.extensions = self.plugins.make_extensions()
         self._locked_widgets: list[QtWidgets.QWidget] = []  # 支援モードの間は触れなくする項目(拡張が足したもの)
 
-        # メイン画面と、中に入れて出すシミュレーターを切り替える
-        self.home_page = QtWidgets.QWidget()
-        self.pages = QtWidgets.QStackedLayout(self)
-        self.pages.addWidget(self.home_page)
-        self._embedded: dict[str, QtWidgets.QWidget] = {}  # ボタンの文字 → 中に入れたシミュレーター(戻った後も使い回す)
-        root = QtWidgets.QVBoxLayout(self.home_page)
+        outer = QtWidgets.QVBoxLayout(self)
 
-        # ゲームのウィンドウ
-        row = QtWidgets.QHBoxLayout()
-        self.status_label = QtWidgets.QLabel()
-        row.addWidget(self.status_label, 1)
-        self.detect_btn = QtWidgets.QPushButton("ゲームのウィンドウを検出")
-        self.detect_btn.setToolTip("Steam 版のゲームのウィンドウを探します。見つからなければ一覧から選べます(選んだものは覚えます)")
-        self.detect_btn.clicked.connect(self._on_detect_clicked)
-        row.addWidget(self.detect_btn)
-        # 表示の言語は、言語プラグインが有効な時だけ出す
-        self.language_label = QtWidgets.QLabel("表示の言語 (Language):")
-        self.language_label.setToolTip("画面の文言と、ゲームの上の表示(情報パネルなど)の言語を切り替えます。ログ・設定ファイルは日本語のままです")
-        row.addWidget(self.language_label)
-        self.language_combo = QtWidgets.QComboBox()
-        self.language_combo.currentIndexChanged.connect(self._on_language_chosen)
-        row.addWidget(self.language_combo)
-        root.addLayout(row)
-
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(QtWidgets.QLabel("ゲームのウィンドウの大きさ:"))
-        self.window_size_combo = QtWidgets.QComboBox()
-        for width, height in CLIENT_SIZE_PRESETS:
-            self.window_size_combo.addItem(f"{width}×{height}")
-        self.window_size_combo.setCurrentIndex(max(0, self.window_size_combo.findText(load_window_size())))
-        self.window_size_combo.currentTextChanged.connect(save_window_size)
-        row.addWidget(self.window_size_combo)
-        self.resize_window_btn = QtWidgets.QPushButton("この大きさに合わせる")
-        self.resize_window_btn.setToolTip("ゲームの描画領域(タイトルバー・枠を除く)をこの大きさ(画面の物理ピクセル)にします")
-        self.resize_window_btn.clicked.connect(self._on_resize_window_clicked)
-        row.addWidget(self.resize_window_btn)
-        row.addStretch(1)
-        root.addLayout(row)
-
-        # 手動キャリブレーション(キャプチャボード対応)。用意のあるゲームモードの分だけボタンを出す
-        self.calibrate_row = QtWidgets.QWidget()
-        self._calibrate_layout = QtWidgets.QHBoxLayout(self.calibrate_row)
-        self._calibrate_layout.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(self.calibrate_row)
-
-        # 対戦モード(1P・2P)・一人用モード
+        # 対戦モード(1P・2P)・一人用モード。その後ろに、シミュレーターのタブが並ぶ(_sync_simulator_tabs)
         self.tabs = QtWidgets.QTabWidget()
+        # タブを押しても、シミュレーターのキー操作(矢印キーなど)を奪わない。Ctrl+Tab での切り替えはできる
+        self.tabs.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.tabs.tabBar().setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self._simulator_tabs: dict[str, tuple[SimulatorEntry, QtWidgets.QWidget]] = {}  # 名前 → (登録, タブの中身を入れる枠)
+        self._embedded: dict[str, QtWidgets.QWidget] = {}  # 名前 → 開いたシミュレーター(別のタブに移った後も使い回す)
         self.side_boxes: dict[str, SideBox] = {}
         self._layouts = (LAYOUT_VERSUS, LAYOUT_SOLO)
         for layout_id, title in ((LAYOUT_VERSUS, "対戦モード"), (LAYOUT_SOLO, "一人用モード")):
@@ -323,8 +286,14 @@ class MainWindow(QtWidgets.QWidget):
                 panels.addWidget(box, 1)
             self.tabs.addTab(page, title)
         self.tabs.setCurrentIndex(self._layouts.index(self.selection.layout))
-        self.tabs.currentChanged.connect(self._on_layout_changed)
-        root.addWidget(self.tabs, 1)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        outer.addWidget(self.tabs, 1)
+
+        # タブの下の部分(支援モードの開始・設定)。シミュレーターのタブでは隠して、盤面を広く出す
+        self.bottom_panel = QtWidgets.QWidget()
+        root = QtWidgets.QVBoxLayout(self.bottom_panel)
+        root.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.bottom_panel)
 
         # ログの出力は、ログ出力プラグインが有効な時だけ出す
         self.debug_log_switch = ToggleSwitch("認識結果と提案をログに出力する(debug_logs/)")
@@ -377,7 +346,47 @@ class MainWindow(QtWidgets.QWidget):
         self.assist_btn.clicked.connect(self._on_assist_clicked)
         root.addWidget(self.assist_btn)
 
-        # シミュレーター(各ゲームモードが登録したもの)
+        # ゲームのウィンドウ(検出・大きさ・キャリブレーション)と表示の言語。よく触るタブを一番上に置くため、下にまとめる
+        row = QtWidgets.QHBoxLayout()
+        self.status_label = QtWidgets.QLabel()
+        row.addWidget(self.status_label, 1)
+        self.detect_btn = QtWidgets.QPushButton("ゲームのウィンドウを検出")
+        self.detect_btn.setToolTip("Steam 版のゲームのウィンドウを探します。見つからなければ一覧から選べます(選んだものは覚えます)")
+        self.detect_btn.clicked.connect(self._on_detect_clicked)
+        row.addWidget(self.detect_btn)
+        root.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("ゲームのウィンドウの大きさ:"))
+        self.window_size_combo = QtWidgets.QComboBox()
+        for width, height in CLIENT_SIZE_PRESETS:
+            self.window_size_combo.addItem(f"{width}×{height}")
+        self.window_size_combo.setCurrentIndex(max(0, self.window_size_combo.findText(load_window_size())))
+        self.window_size_combo.currentTextChanged.connect(save_window_size)
+        row.addWidget(self.window_size_combo)
+        self.resize_window_btn = QtWidgets.QPushButton("この大きさに合わせる")
+        self.resize_window_btn.setToolTip("ゲームの描画領域(タイトルバー・枠を除く)をこの大きさ(画面の物理ピクセル)にします")
+        self.resize_window_btn.clicked.connect(self._on_resize_window_clicked)
+        row.addWidget(self.resize_window_btn)
+
+        # 手動キャリブレーション(キャプチャボード対応)。ボタンは1つで、押すとゲームを選ぶメニューが開く
+        # (決める位置と保存先がゲームごとに違うため)。メニューには用意のあるゲームモードだけを出す
+        self.calibrate_btn = QtWidgets.QPushButton("キャリブレーション(キャプチャボード対応)")
+        self.calibrate_btn.setToolTip("ゲームを選び、画面の案内に沿って盤面などの位置を決めます")
+        self.calibrate_menu = QtWidgets.QMenu(self.calibrate_btn)
+        self.calibrate_btn.setMenu(self.calibrate_menu)
+        row.addWidget(self.calibrate_btn)
+        row.addStretch(1)
+        # 表示の言語は、言語プラグインが有効な時だけ出す
+        self.language_label = QtWidgets.QLabel("表示の言語 (Language):")
+        self.language_label.setToolTip("画面の文言と、ゲームの上の表示(情報パネルなど)の言語を切り替えます。ログ・設定ファイルは日本語のままです")
+        row.addWidget(self.language_label)
+        self.language_combo = QtWidgets.QComboBox()
+        self.language_combo.currentIndexChanged.connect(self._on_language_chosen)
+        row.addWidget(self.language_combo)
+        root.addLayout(row)
+
+        # 別の窓で開くシミュレーター(プラグインのゲームモードが登録したもの)。標準のものはタブに出す
         self.simulator_row = QtWidgets.QWidget()
         self._simulator_layout = QtWidgets.QHBoxLayout(self.simulator_row)
         self._simulator_layout.setContentsMargins(0, 0, 0, 0)
@@ -453,23 +462,25 @@ class MainWindow(QtWidgets.QWidget):
                 item.widget().deleteLater()
 
     def _rebuild_mode_buttons(self) -> None:
-        """キャリブレーションとシミュレーターのボタンを、今のゲームモードの一覧から作り直す。"""
-        self._clear(self._calibrate_layout)
-        self.calibrate_buttons: dict[str, QtWidgets.QPushButton] = {}
+        """キャリブレーションのメニューとシミュレーターのタブ・ボタンを、今のゲームモードの一覧から作り直す。"""
+        self.calibrate_menu.clear()
+        self.calibrate_actions: dict[str, QtGui.QAction] = {}
         for mode in self.modes.values():
             if mode.calibrate is None:
                 continue
-            btn = QtWidgets.QPushButton(f"{mode.name}のキャリブレーション(キャプチャボード対応)")
-            btn.clicked.connect(lambda _checked=False, m=mode: m.calibrate(self.selection.layout, self))
-            self.calibrate_buttons[mode.id] = btn
-            self._calibrate_layout.addWidget(btn)
-        self._calibrate_layout.addStretch(1)
-        self.calibrate_row.setVisible(bool(self.calibrate_buttons))
+            action = QtGui.QAction(mode.name, self.calibrate_menu)  # addAction(文字) だと表示の言語に訳されない
+            action.triggered.connect(lambda _checked=False, m=mode: m.calibrate(self.selection.layout, self))
+            self.calibrate_actions[mode.id] = action
+            self.calibrate_menu.addAction(action)
+        self.calibrate_btn.setVisible(bool(self.calibrate_actions))
 
+        self._sync_simulator_tabs()
         self._clear(self._simulator_layout)
         self.simulator_buttons: list[QtWidgets.QPushButton] = []
         for mode in self.modes.values():
             for entry in mode.simulators:
+                if entry.embedded:
+                    continue
                 btn = QtWidgets.QPushButton(entry.label)
                 btn.clicked.connect(lambda _checked=False, e=entry: self._open_simulator(e))
                 self.simulator_buttons.append(btn)
@@ -536,27 +547,71 @@ class MainWindow(QtWidgets.QWidget):
             box.set_mixed_note(mixed_note(self.selection, side, self.modes, self.registry, self.plugins))
 
     def _open_simulator(self, entry) -> None:  # noqa: ANN001
-        if entry.embedded:
-            self._show_embedded(entry)
-            return
+        """シミュレーターを別の窓で開く。"""
         window = entry.open(self)
         self._simulators = self._open_simulators()
         self._simulators.append(window)
         window.show()
 
-    def _show_embedded(self, entry) -> None:  # noqa: ANN001
-        """シミュレーターを、この画面の中に切り替えて出す。「戻る」でメイン画面に戻る。"""
-        page = self._embedded.get(entry.label)
-        if page is None:
-            page = self._embedded[entry.label] = entry.open(self)
-            page.back_btn.show()
-            page.back_requested.connect(self.show_home)
-            self.pages.addWidget(page)
-        self.pages.setCurrentWidget(page)
+    def _sync_simulator_tabs(self) -> None:
+        """シミュレーターのタブを、今のゲームモードの一覧に合わせる。続けて使えるものは、開いた画面ごと残す。"""
+        entries = {e.label: e for mode in self.modes.values() for e in mode.simulators if e.embedded}
+        for label, (entry, holder) in list(self._simulator_tabs.items()):
+            if entries.get(label) == entry:
+                continue
+            if self.tabs.currentWidget() is holder:
+                self.show_home()
+            page = self._embedded.pop(label, None)
+            if page is not None:
+                page.close()  # 思考エンジンを止める
+            self.tabs.removeTab(self.tabs.indexOf(holder))
+            holder.deleteLater()
+            del self._simulator_tabs[label]
+        for label, entry in entries.items():
+            if label in self._simulator_tabs:
+                continue
+            holder = QtWidgets.QWidget()
+            QtWidgets.QVBoxLayout(holder).setContentsMargins(0, 0, 0, 0)
+            self._fit_holder(holder, False)
+            self._simulator_tabs[label] = (entry, holder)
+            self.tabs.addTab(holder, label)
+
+    @staticmethod
+    def _fit_holder(holder: QtWidgets.QWidget, shown: bool) -> None:
+        """見えていないシミュレーターの大きさを、窓の最小の大きさに数えない(下の部分と合わせて窓が伸びるため)。"""
+        policy = QtWidgets.QSizePolicy.Policy.Preferred if shown else QtWidgets.QSizePolicy.Policy.Ignored
+        holder.setSizePolicy(policy, policy)
+
+    def in_simulator(self) -> bool:
+        """シミュレーターのタブを開いているか。"""
+        return self.tabs.currentIndex() >= len(self._layouts)
+
+    def _on_tab_changed(self, index: int) -> None:
+        current = self.tabs.widget(index)
+        for _entry, holder in self._simulator_tabs.values():
+            self._fit_holder(holder, holder is current)
+        # 下の部分を出す前に、覚えているタブの最小の大きさを捨てる。残っていると、戻った時に
+        # シミュレーターの高さと下の部分の高さを足した大きさまで窓が伸びる
+        self.tabs.updateGeometry()
+        self.bottom_panel.setVisible(not self.in_simulator())
+        if not self.in_simulator():
+            self._on_layout_changed(index)
+            return
+        label, entry = next((k, e) for k, (e, holder) in self._simulator_tabs.items() if holder is current)
+        page = self._embedded.get(label)
+        if page is None:  # 思考エンジンが動き出すので、初めて開いた時に作る
+            page = self._embedded[label] = entry.open(self)
+            margins = page.layout().contentsMargins()  # タブの枠の余白と重なる分、上下を詰める(窓を縦に伸ばさない)
+            page.layout().setContentsMargins(margins.left(), 0, margins.right(), 0)
+            current.layout().addWidget(page)
+            current.setFocusProxy(page)
+        page.show()  # 窓を閉じた時に隠れている
         page.setFocus()
 
     def show_home(self) -> None:
-        self.pages.setCurrentWidget(self.home_page)
+        """シミュレーターのタブから、最後に選んだ画面の配置(対戦・一人用)のタブに戻る。"""
+        if self.in_simulator():
+            self.tabs.setCurrentIndex(self._layouts.index(self.selection.layout))
 
     def _open_simulators(self) -> list[QtWidgets.QWidget]:
         """開いているシミュレーター。閉じると消えるもの(WA_DeleteOnClose)は、Qt 側が消えた後に触ると落ちるので除く。"""
@@ -718,7 +773,7 @@ class MainWindow(QtWidgets.QWidget):
     def _set_running(self, running: bool) -> None:
         self.assist_btn.setText("支援モード終了" if running else "支援モード開始")
         # 動いている間は、選択と登録を変えさせない(始めた時の設定とずれる)
-        for widget in (self.tabs, self.engine_btn, self.plugin_btn, self.game_keys_btn, self.calibrate_row, *self._locked_widgets):
+        for widget in (self.tabs, self.engine_btn, self.plugin_btn, self.game_keys_btn, self.calibrate_btn, *self._locked_widgets):
             widget.setEnabled(not running)
         if running:
             self._poll.start()
@@ -873,11 +928,10 @@ class MainWindow(QtWidgets.QWidget):
         return box.clickedButton() is close_btn
 
     def closeEvent(self, event) -> None:  # noqa: ANN001, N802
-        in_simulator = self.pages.currentWidget() is not self.home_page
         # Windows の終了・サインアウトの時は尋ねない(止めてしまうため)
-        if in_simulator and not QtWidgets.QApplication.instance().isSavingSession() and not self._confirm_close():
+        if self.in_simulator() and not QtWidgets.QApplication.instance().isSavingSession() and not self._confirm_close():
             event.ignore()
-            self.pages.currentWidget().setFocus()
+            self.tabs.currentWidget().setFocus()
             return
         self.stop_assist(show=False)
         self.obs.stop()
