@@ -29,10 +29,15 @@ class RegistrationTest(unittest.TestCase):
 class EmbeddedTest(unittest.TestCase):
     """どのシミュレーターも、メイン画面のタブに出す。別のタブにいる間は止まり、開き直すと続きから。"""
 
-    def _main_window(self):  # noqa: ANN202
+    def _main_window(self, game_window=None):  # noqa: ANN001, ANN202
         from uedock.plugin_loader import PluginManager
+        from uedock.ui import main_window
         from uedock.ui.main_window import MainWindow
 
+        # この PC で今開いているウィンドウを探させない(題名によって結果が変わらないように)
+        finder = patch.object(main_window, "find_game_window", return_value=game_window)
+        finder.start()
+        self.addCleanup(finder.stop)
         window = MainWindow(PluginManager([]))
         window._confirm_close = lambda: True  # 確認の窓は出さない(出すかどうかは別の試験で見る)
         self.addCleanup(window.close)
@@ -69,6 +74,19 @@ class EmbeddedTest(unittest.TestCase):
                 self.assertEqual((window.width(), window.height()), INITIAL_SIZE, "戻ったら窓の大きさが変わった")
                 self.assertIs(self._open(window, label), page, "作り直している")
                 window.show_home()
+
+    def test_long_title_of_the_game_window_does_not_stretch_the_window(self) -> None:
+        """題名を1行で全部出していて、長いとメイン画面が横に伸びた(2026-12-31)。"""
+        from uedock.capture.game_window import GameWindow
+        from uedock.ui.main_window import INITIAL_SIZE
+
+        for title in ("長い題名のウィンドウ" * 20, "W" * 200):
+            window = self._main_window(GameWindow(hwnd=0, title=title, left=0, top=0, width=1920, height=1080))
+            _app.processEvents()
+            self.assertEqual((window.width(), window.height()), INITIAL_SIZE)
+            self.assertIn(f"{title[:20]}", window.status_label.text())
+            self.assertIn("…(1920×1080)", window.status_label.text())
+            self.assertEqual(window.status_label.toolTip(), title)
 
     def test_going_back_does_not_stretch_the_window(self) -> None:
         """戻った時に、シミュレーターの古い最小の高さと下の部分の高さを足した大きさまで窓が伸びていた(2026-12-31)。"""

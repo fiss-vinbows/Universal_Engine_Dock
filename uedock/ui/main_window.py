@@ -64,6 +64,8 @@ from .toggle_switch import ToggleSwitch
 from .window_dialog import WindowPickDialog
 
 MISSING_SUFFIX = "(見つかりません)"
+# 検出したウィンドウの題名を出す長さ(文字)。1行で出すので、長いままだとメイン画面が横に伸びる
+TITLE_LENGTH = 30
 # 検出したゲームのウィンドウでは使えないゲーム種別(例: ぷよぷよeスポーツのテトリス)に付ける印
 UNAVAILABLE_SUFFIX = "(このゲームでは使えません)"
 # 支援なしにした対戦のサイドで遊ぶゲームの欄(SideBox.played_combo)
@@ -649,8 +651,11 @@ class MainWindow(QtWidgets.QWidget):
             self._refresh_sides()
         self.game_window = window
         if window is not None:
-            self.status_label.setText(f"ゲームのウィンドウ: {window.title}({window.width}×{window.height})")
+            title = window.title if len(window.title) <= TITLE_LENGTH else window.title[: TITLE_LENGTH - 1] + "…"
+            self.status_label.setToolTip(i18n.Raw(window.title if title != window.title else ""))  # 省いた時は、全体を重ねて見られる
+            self.status_label.setText(f"ゲームのウィンドウ: {title}({window.width}×{window.height})")
         else:
+            self.status_label.setToolTip("")
             self.status_label.setText("ゲームのウィンドウが見つかりません(ゲームを起動して「ゲームのウィンドウを検出」)")
 
     def _unavailable_modes(self, window: GameWindow | None) -> set[str]:
