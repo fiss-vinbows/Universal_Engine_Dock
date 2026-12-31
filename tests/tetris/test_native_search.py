@@ -98,6 +98,22 @@ class TestExe(NativeSearchTest):
                         mock.patch.object(module, "best_move", side_effect=AssertionError("Python 版で探している")):
                     self.assertEqual(native(*args), expected)
 
+    def test_spots_same_as_python(self) -> None:
+        self.start()
+        rng = random.Random(6)
+        spins = 0
+        for number in range(150):
+            height, fill = rng.randrange(0, 23), rng.uniform(0.3, 0.9)
+            board = frozenset((r, c) for r in range(ROWS - height, ROWS) for c in range(COLS) if rng.random() < fill)
+            for piece in PIECES:
+                expected = srs_reach.lock_positions(board, piece)
+                native_search.lock_positions.cache_clear()
+                with self.subTest(number=number, piece=piece), mock.patch.object(
+                        srs_reach, "lock_positions", side_effect=AssertionError("Python 版で探している")):
+                    self.assertEqual(native_search.lock_positions(board, piece), expected)
+                spins += len(expected[1])
+        self.assertGreater(spins, 1000)
+
     def test_path_same_as_python(self) -> None:
         self.start()
         rng = random.Random(5)
@@ -157,6 +173,8 @@ class TestFallback(NativeSearchTest):
         target = tuple((ROWS - 1, c) for c in range(4))
         self.process._retry_at = time.monotonic() + 60
         self.assertEqual(native_search.best_six_three(*args), six_three.best_move(*args))
+        native_search.lock_positions.cache_clear()
+        self.assertEqual(native_search.lock_positions(board, "T"), srs_reach.lock_positions(board, "T"))
         self.assertEqual(native_search.best_ren_stack(*args), ren_stack.best_move(*args))
         self.assertEqual(native_search.find_path_min_soft(state, "I", target), srs_reach.find_path_min_soft(state, "I", target))
 
@@ -179,9 +197,9 @@ class TestFallback(NativeSearchTest):
             self.assertFalse(self.process.wait_ready(20))
 
     def test_exe_that_stops_answering(self) -> None:
-        for name, code in (("黙る", "input(); print('2', flush=True); input(); import time; time.sleep(60)"),
-                           ("終わる", "input(); print('2', flush=True)"),
-                           ("読めない", "input(); print('2', flush=True); input(); print('error', flush=True); input()")):
+        for name, code in (("黙る", "input(); print('3', flush=True); input(); import time; time.sleep(60)"),
+                           ("終わる", "input(); print('3', flush=True)"),
+                           ("読めない", "input(); print('3', flush=True); input(); print('error', flush=True); input()")):
             with self.subTest(name), self.fake_exe(code):
                 self.process._retry_at = 0.0
                 self.start()

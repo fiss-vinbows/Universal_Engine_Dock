@@ -14,9 +14,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
-from uedock.games.tetris.education.native_search import find_path_min_soft
+from uedock.games.tetris.education.native_search import find_path_min_soft, lock_positions
 from uedock.games.tetris.education.rules import COLS, PIECES, ROWS, Cell, GameState
-from uedock.games.tetris.engine.srs_reach import lock_positions, perform_path
+from uedock.games.tetris.engine.srs_reach import perform_path
 
 UNKNOWN = "?"  # まだ見えていないミノ(パフェの最後の手で、HOLDと入れ替えることがある)
 Grid = tuple[tuple[str | None, ...], ...]

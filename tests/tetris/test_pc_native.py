@@ -76,9 +76,10 @@ class TestSameAsPython(unittest.TestCase):
             cells = ",".join(str(r * COLS + c) for r, c in sorted(board)) or "-"
             for piece in PIECES:
                 lines.append(f"reach {piece} {cells}\n")
-                expected.append(";".join(",".join(str(r * COLS + c) for r, c in p) for p in placements(board, piece)))
+                expected.append(";".join(",".join(str(r * COLS + c) for r, c in p) for p in placements(board, piece)) or "-")
         done = subprocess.run([str(pc_native.PC_SEARCH_EXE)], input="".join(lines), capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.stdout.split("\n")[:-1], expected)
+        # 後ろの、回転で収まる物は test_native_search.py が比べる
+        self.assertEqual([line.split(" ")[0] for line in done.stdout.split("\n")[:-1]], expected)
 
     def test_search(self) -> None:
         rng = random.Random(2)

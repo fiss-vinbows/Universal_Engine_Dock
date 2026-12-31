@@ -17,8 +17,8 @@
 //! 依頼: `version`
 //! 答え: PROTOCOL(呼び出す側の PROTOCOL と違えば、古い exe なので使わない)
 //!
-//! 依頼: `reach ミノ 盤面`(届く置き場所の一覧。試験で使う)
-//! 答え: 4マスを `;` でつないだ物
+//! 依頼: `reach ミノ 盤面`(届く置き場所の一覧)
+//! 答え: `すべて 最後の操作が回転で収まる物`(どちらも4マスを `;` でつないだ物。無ければ `-`)
 //!
 //! マスは22行座標の「行×10+列」で、`,` でつなぐ。読めない依頼の答えは `error`。
 
@@ -36,7 +36,7 @@ use board::{Board, COLS, Cells, ROWS, cells_of};
 use pieces::PIECES;
 use search::{Outcome, Request, Step, find};
 
-const PROTOCOL: &str = "2"; // 依頼・答えの形や、答えの中身を変えたら上げる
+const PROTOCOL: &str = "3"; // 依頼・答えの形や、答えの中身を変えたら上げる
 
 fn pieces(text: &str) -> Option<Vec<u8>> {
     if text == "-" {
@@ -117,9 +117,15 @@ fn answer(line: &str) -> Option<String> {
         }
         ["version"] => Some(PROTOCOL.to_owned()),
         ["reach", p, cells] => {
-            let mut out = Vec::new();
-            board::placements(&board(cells)?, *pieces(p)?.first()?, 0, &mut out);
-            Some(out.into_iter().map(cells_text).collect::<Vec<_>>().join(";"))
+            let (board, p) = (board(cells)?, *pieces(p)?.first()?);
+            let (mut all, mut spins) = (Vec::new(), Vec::new());
+            board::placements(&board, p, 0, &mut all);
+            board::spin_placements(&board, p, &mut spins);
+            let text = |spots: Vec<Cells>| match spots.is_empty() {
+                true => "-".to_owned(),
+                false => spots.into_iter().map(cells_text).collect::<Vec<_>>().join(";"),
+            };
+            Some(format!("{} {}", text(all), text(spins)))
         }
         _ => None,
     }

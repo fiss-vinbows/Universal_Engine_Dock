@@ -1,4 +1,4 @@
-"""テトリスの探索(REN を続ける手順・6-3積み・中あけ積み・操作手順)を、Rust 製の pc-search.exe(native/pc-search/)で行う。
+"""テトリスの探索(REN を続ける手順・6-3積み・中あけ積み・操作手順・置ける場所)を、Rust 製の pc-search.exe(native/pc-search/)で行う。
 
 Python 版(ren_search・six_three・ren_stack・srs_reach)と同じ規則・同じ順番で探すので、同じ答えを返す。Python 版は1回に
 数ms〜数百msかかり、画面のスレッドで計算する所では、その間画面が止まる。規則を変える時は、Python 版と Rust 版の両方を変える
@@ -16,6 +16,7 @@ import queue
 import subprocess
 import threading
 import time
+from functools import lru_cache
 
 from uedock.games.tetris.education import pc_native, ren_search, ren_stack, six_three
 from uedock.games.tetris.education.pc_native import RETRY_SEC, SearchUnavailable
@@ -27,7 +28,7 @@ from uedock.games.tetris.engine import srs_reach
 
 WELL = range(3, 7)  # REN の手順で exe が扱うのは中央4列だけ
 ANSWER_SEC = 0.5  # 答えを待つ上限(ふだんは1ms未満)。画面を止めないように短くする
-PROTOCOL = "2"  # native/pc-search/src/main.rs の PROTOCOL と同じ値。違う(古い)exe は使わない
+PROTOCOL = "3"  # native/pc-search/src/main.rs の PROTOCOL と同じ値。違う(古い)exe は使わない
 
 
 def _cells_text(cells) -> str:
@@ -174,6 +175,27 @@ def best_six_three(board, current: str, hold: str | None, nexts: list[str], can_
 def best_ren_stack(board, current: str, hold: str | None, nexts: list[str], can_hold: bool = True) -> RenStackMove | None:
     """中あけ積みの1手(ren_stack.best_move)。"""
     return _best_move("ren_stack", ren_stack, RenStackMove, board, current, hold, nexts, can_hold)
+
+
+def _spots(text: str) -> frozenset:
+    if text == "-":
+        return frozenset()
+    # exe はマスを座標の小さい順に並べて返す(srs_reach の組と同じ順)
+    return frozenset(tuple(divmod(int(n), COLS) for n in spot.split(",")) for spot in text.split(";"))
+
+
+@lru_cache(maxsize=4096)
+def lock_positions(board: frozenset, piece: str) -> tuple[frozenset, frozenset]:
+    """届く置き場所と、そのうち最後の操作が回転で収まる物(srs_reach.lock_positions)。"""
+
+    def parse(text: str) -> tuple[frozenset, frozenset]:
+        plain, spin = text.split(" ")
+        return _spots(plain), _spots(spin)
+
+    try:
+        return _ask(f"reach {piece} {_cells_text(board)}\n", parse)
+    except SearchUnavailable:
+        return srs_reach.lock_positions(board, piece)
 
 
 _OPS = {"L": "←", "R": "→", "Z": "左回転", "X": "右回転", "D": "↓"}

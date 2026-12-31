@@ -40,9 +40,23 @@ fn shift(mask: u32, by: i32) -> u32 {
     if by >= 0 { mask << by } else { mask >> -by }
 }
 
+/// 向き・行ごとの、箱の左端の列(ビット = 列 + PAD。行は + TOP)。
+type Boxes = [[u32; SPAN + 1]; 4];
+
 /// 固定できる置き場所のうち、top の行より上へはみ出さない物を、小さい順に out へ入れる。
 pub fn placements(board: &Board, piece: u8, top: usize, out: &mut Vec<Cells>) {
-    out.clear();
+    collect(&landings(board, piece).0, piece, top, out);
+}
+
+/// 固定できる置き場所のうち、最後の操作が回転で収まる物(T スピンの入れ方)を、小さい順に out へ入れる。
+pub fn spin_placements(board: &Board, piece: u8, out: &mut Vec<Cells>) {
+    collect(&landings(board, piece).1, piece, 0, out);
+}
+
+/// 出現位置から届いて接地する所と、そのうち最後の操作が回転で収まる所。
+#[inline(always)]
+fn landings(board: &Board, piece: u8) -> (Boxes, Boxes) {
+    let mut spins = [[0u32; SPAN + 1]; 4];
     let shapes = &SHAPES[piece as usize];
     let orients = if piece == O { 1 } else { 4 };
     // fit[向き][行 + TOP]: 箱の左端を置ける列(ビット = 列 + PAD)
@@ -61,7 +75,7 @@ pub fn placements(board: &Board, piece: u8, top: usize, out: &mut Vec<Cells>) {
     }
     let spawn = 1u32 << (3 + PAD);
     if fit[0][TOP as usize] & spawn == 0 {
-        return;
+        return (spins, spins);
     }
     let mut reach = [[0u32; SPAN + 1]; 4];
     let mut dirty = [0u32; 4]; // 調べ直す行(向きごと)
@@ -109,6 +123,7 @@ pub fn placements(board: &Board, piece: u8, top: usize, out: &mut Vec<Cells>) {
                 let j = j as usize;
                 let moved = shift(rest, dx as i32) & fit[new][j];
                 rest &= !shift(moved, -(dx as i32));
+                spins[new][j] |= moved & !fit[new][j + 1];
                 if moved & !reach[new][j] != 0 {
                     reach[new][j] |= moved;
                     dirty[new] |= 1 << j;
@@ -121,15 +136,25 @@ pub fn placements(board: &Board, piece: u8, top: usize, out: &mut Vec<Cells>) {
     }
     for o in 0..orients {
         for i in 0..SPAN {
+            reach[o][i] &= !fit[o][i + 1];
+        }
+    }
+    (reach, spins)
+}
+
+fn collect(boxes: &Boxes, piece: u8, top: usize, out: &mut Vec<Cells>) {
+    out.clear();
+    for (shape, rows) in SHAPES[piece as usize].iter().zip(boxes) {
+        for (i, &landed) in rows.iter().enumerate().take(SPAN) {
+            let mut landed = landed;
             let row = i as i32 - TOP;
-            if row + (shapes[o][0].0 as i32) < top as i32 {
+            if row + (shape[0].0 as i32) < top as i32 {
                 continue; // 形は上の行から並んでいるので、最初のマスが一番上
             }
-            let mut landed = reach[o][i] & !fit[o][i + 1];
             while landed != 0 {
                 let col = landed.trailing_zeros() as i32 - PAD;
                 landed &= landed - 1;
-                out.push(shapes[o].iter().fold(0, |key, &(dr, dc)| {
+                out.push(shape.iter().fold(0, |key, &(dr, dc)| {
                     key << 8 | ((row + dr as i32) * COLS as i32 + col + dc as i32) as u32
                 }));
             }
