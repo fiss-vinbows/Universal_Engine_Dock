@@ -599,6 +599,8 @@ class PlayerTracker:
     # 覚え、次の取り込みで13段目の記憶に移す。取り込みの前に次の手が置かれても失わない
     _pending_hidden: list[tuple[int, str, tuple[int, int, str] | None]] = field(default_factory=list)
     _noted_hint: object = None  # _pending_hidden に移した手がかり(同じものを二度使わない)
+    # 今と1つ前の手番の置いた手を、本当に置いた物として教わっている(提案ではない)。13段目に入ったかを推測しない
+    placement_taught: bool = False
     carry: int = 0  # 攻撃の端数点
     # おじゃま1個に必要な点。端数点の余りに使う。
     # 正しくは連鎖を起こした時点の値だが、連鎖の終わりの値で計算する(連鎖の途中で区切りをまたいだ時だけ数点ずれる)
@@ -1232,6 +1234,22 @@ class PlayerTracker:
         self._covered_skips = 0
         events.append(TrackerEvent("spawn", snap.t, f"turn={self.turn} current={self.current_pair} next={self.next1} nextnext={self.next2} ({source}: {why}{covered_note})"))
 
+    def catch_up(self, snap: Snapshot, turn: int, pair: Pair) -> list[TrackerEvent]:
+        """置いた手を教わっている時: 見落としていた出現を補い、turn 手番まで進める。pair は今の組ぷよ。枠の表示はもう turn 手番の物とする。
+        同じ組ぷよが3回続くと枠が変わらず、出現を見落とす(2026-12-31: 以後の手番が1つずれ、教わった手を全部使えなくなった)。"""
+        self._placed_candidate = None
+        self._initial_pair_pending = False
+        self._note_placement()
+        self._last_placed_pair = self.current_pair
+        self.current_pair, self.next1, self.next2 = pair, snap.next1, snap.next2
+        self._next_candidate = (snap.next1, snap.next2, NEXT_STABLE_FRAMES)
+        self._next_mismatch_frames = 0
+        self._placed_by_board = False
+        before, self.turn = self.turn, turn
+        self.pair_by_turn[turn] = pair
+        self._begin_settling(snap.t)
+        return [TrackerEvent("spawn", snap.t, f"turn={turn} current={pair} next={self.next1} nextnext={self.next2} (教わった手で、手番{before} から直した)")]
+
     def _begin_settling(self, t: float) -> None:
         self.settling = True
         self.settling_since = t
@@ -1614,6 +1632,8 @@ class PlayerTracker:
             if len(chosen) != 1:
                 return out
             cands = chosen
+        if self.placement_taught and not (self._placement_hint and cands[0] in self._placement_hint[1]):
+            return out
         out = [row[:] for row in out]
         out[cands[0][0]][cands[0][1]] = other
         return out
@@ -1639,6 +1659,8 @@ class PlayerTracker:
     def _hidden_placement_cell(self, settled: list[list[str]]) -> tuple[int, str] | None:
         """設置で色ぷよが1個しか増えず、その列が12段目まで埋まっていれば、組ぷよのもう一方がある13段目の (列, 色)。
         推定できなければ None。"""
+        if self.placement_taught:
+            return None
         # 出現を見る前は、置いたのは操作中の組ぷよ
         pair = self._last_placed_pair if self.settling or self.current_pair is None else self.current_pair
         if pair is None:

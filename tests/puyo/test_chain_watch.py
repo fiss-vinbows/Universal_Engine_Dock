@@ -1,0 +1,766 @@
+"""撃った連鎖の点数を知らせる部品(chain_watch.py)のテスト。
+
+ゲームの画面はリポジトリに入れないので、ぷよ・ネクスト枠・点数欄を同じ位置に描いた画面で確かめる。
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import tests.config_isolation as isolation  # noqa: E402
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+from tests.puyo.test_score_reader import _reader, _strip  # noqa: E402
+from tests.puyo.test_tracker import grid  # noqa: E402
+from uedock.capture.game_window import GameWindow  # noqa: E402
+from uedock.games.puyo import chain_watch, cv_threads  # noqa: E402
+from uedock.games.puyo.capture.window_detect import REFERENCE_LAYOUT  # noqa: E402
+from uedock.games.puyo.chain_watch import ChainWatch, SideWatch  # noqa: E402
+from uedock.games.puyo.engine.chain_sim import ChainResult, pop_step  # noqa: E402
+from uedock.games.puyo.engine.tracker import poppable_cells  # noqa: E402
+from uedock.games.puyo.vision.score_reader import ScoreReading  # noqa: E402
+
+W, H = 1920, 1080
+WINDOW = GameWindow(0, "PuyoPuyoTetris2", 0, 0, W, H)
+HUES = {"red": 176, "yellow": 25, "green": 52, "blue": 110, "purple": 139}
+FPS = 30
+R, G, Y, P = "red", "green", "yellow", "purple"
+PAIRS = ((G, R), (Y, P), (P, P), (Y, G))  # (子, 軸)。最初の組が連鎖を起こす
+PLAYERS = {"1p": REFERENCE_LAYOUT.self_player, "2p": REFERENCE_LAYOUT.enemy_player}
+
+
+def _puyo(img: np.ndarray, x0: float, y0: float, x1: float, y1: float, color: str) -> None:
+    bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[HUES[color], 220, 220]]]), cv2.COLOR_HSV2BGR)[0, 0])
+    cx, cy, rx, ry = round((x0 + x1) / 2), round((y0 + y1) / 2), round((x1 - x0) * 0.48), round((y1 - y0) * 0.48)
+    cv2.ellipse(img, (cx, cy), (rx, ry), 0, 0, 360, bgr, -1)
+    for dx in (-0.35, 0.35):
+        cv2.circle(img, (cx + round(rx * dx), cy), max(3, round(rx * 0.24)), (255, 255, 255), -1)
+
+
+def draw(img: np.ndarray, side: str, cells, nexts, score: str) -> None:
+    """side の盤面・ネクスト枠・点数欄を描く。"""
+    player = PLAYERS[side]
+    (x0, y0), _, (x1, y1), _ = player.board_quad
+    cv2.rectangle(img, (int(x0), int(y0)), (int(x1) - 1, int(y1) - 1), (45, 40, 40), -1)
+    cw, ch = (x1 - x0) / 6, (y1 - y0) / 12
+    for row in range(1, 13):
+        for col, color in enumerate(cells[row]):
+            if color in HUES:
+                _puyo(img, x0 + cw * col, y0 + ch * (row - 1), x0 + cw * (col + 1), y0 + ch * row, color)
+    for (x, y, w, h), pair in zip(player.next_rects, nexts):
+        cv2.rectangle(img, (x, y), (x + w - 1, y + h - 1), (45, 40, 40), -1)
+        for k, color in enumerate(pair):
+            _puyo(img, x, y + h / 2 * k, x + w, y + h / 2 * (k + 1), color)
+    strip = cv2.cvtColor(_strip(score), cv2.COLOR_GRAY2BGR)
+    left, top = player.score_box()[0] + 1, player.score_box()[1]
+    img[top:top + strip.shape[0], left:left + strip.shape[1]] = strip
+
+
+def blank() -> np.ndarray:
+    """盤面の無い画面(メニュー)。"""
+    return np.full((H, W, 3), 200, np.uint8)
+
+
+class Scene:
+    """1つのサイドの1連鎖ぶんの画面。at: 連鎖を起こす組ぷよが着地する時刻。
+    steps: 盤面の移り変わり (着地した盤面, 1段目の後, …)。scores: 段ごとの (表示, 足した後の合計)。"""
+
+    STEP = 1.0  # 1段の長さ(秒)
+
+    def __init__(self, side: str, at: float, base: list[str], steps: list[list[str]], scores: list[tuple[str, int]]) -> None:
+        self.side, self.at, self.scores = side, at, scores
+        self.base, self.steps = grid(base), [grid(s) for s in steps]
+
+    @property
+    def end(self) -> float:
+        return self.at + self.STEP * len(self.scores)
+
+    def draw(self, img: np.ndarray, t: float) -> None:
+        cells, pairs, score = self.base, PAIRS[:2], "00000000"
+        if self.at - 0.7 <= t < self.at:  # 連鎖を起こす組ぷよが落ちてくる
+            pairs = PAIRS[1:3]
+            cells = [row[:] for row in self.base]
+            top = 1 + int((t - self.at + 0.7) / 0.7 * 7)
+            cells[top][4], cells[top + 1][4] = PAIRS[0]
+        elif t >= self.at:
+            done = min(int((t - self.at) / self.STEP), len(self.scores))
+            cells = [row[:] for row in self.steps[done]]
+            part = (t - self.at) / self.STEP - done
+            if 0.4 < part < 0.9 and int(part * 10) % 2:  # 消える前に点滅する
+                for row, col in poppable_cells(cells):
+                    cells[row][col] = "empty"
+            pairs = PAIRS[2:4] if t >= self.end + 0.5 else PAIRS[1:3]
+            if done:
+                label, total = self.scores[done - 1]
+                score = label if t - self.at - done * self.STEP < 0.4 else f"{total:08d}"
+        draw(img, self.side, cells, pairs, score)
+
+
+def one(at: float) -> Scene:
+    """1P: 2連鎖 360点。"""
+    return Scene("1p", at, ["YRRR.B", ".YYY.B"], [["YRRRRB", ".YYYGB"], ["YYYYGB", ".....B"], ["....GB", ".....B"]],
+                 [("  40x  1", 40), ("  40x  8", 360)])
+
+
+def two(at: float) -> Scene:
+    """2P: 1連鎖 100点(5個消し)。"""
+    return Scene("2p", at, ["RRRR.B", "GYBG.."], [["RRRRRB", "GYBGG."], ["GYBGGB"]], [("  50x  2", 100)])
+
+
+TOWER = "YGBGBGBGBPPP"  # 12段目まで埋まった1列目(下から)。この上の13段目に、画面に見えない紫がある
+
+
+def hidden(at: float) -> Scene:
+    """1P: 3連鎖 1,000点。3連鎖目は、見えない13段目の紫が落ちてきて消える(見える所だけなら 2連鎖 360点)。"""
+    def board(tower: str, *rows: str) -> list[str]:
+        rows += (".....",) * (len(tower) - len(rows))
+        return [a + b for a, b in zip(tower, rows)]
+
+    return Scene("1p", at, board(TOWER, "RRR.B", "YYY.B"),
+                 [board(TOWER, "RRRRB", "YYYGB"), board(TOWER, "YYYGB", "....B"), board(TOWER[1:] + "P", "...GB", "....B"),
+                  board(TOWER[1:9], "...GB", "....B")],
+                 [("  40x  1", 40), ("  40x  8", 360), ("  40x 16", 1000)])
+
+
+class ToldValueTest(unittest.TestCase):
+    """知らせる値の決め方(SideWatch.tell)。追跡と点数欄の状態を直接作り、実機で何度も変わった時の並びを確かめる(2026-12-31)。"""
+
+    def setUp(self) -> None:
+        self.w = SideWatch("1p", _reader(), lambda _text: None)
+        self.w.begin(0.0)
+        self.me = self.w.trackers["self"]
+        self.w._scores["self"].total = 1000
+        self.told: list = []
+
+    def replay(self, steps: int, score: int, *totals: int, settled: bool = True) -> None:
+        """追跡の再現。totals: 最後より前の段の合計。settled: 13段目の推測によって変わらない。"""
+        self.me.chain_expected = ChainResult(steps, score, 0, [], step_totals=(*totals, score))
+        self.w._replay_settled = lambda _me: settled
+
+    def start(self) -> None:
+        self.me.chain_active = True
+        self.w._on_self_chain_start()
+        self.tick()
+
+    def tick(self) -> None:
+        self.w._now += 0.1
+        self.w._drop_shown_fire("self", self.w._now)
+        self.w.tell()
+        self.told += self.w.take_news()
+
+    def total(self, *totals: int) -> None:
+        """ゲームの点数(連鎖の始まりから)が増えた。"""
+        counted = self.w._scores["self"].chain
+        for value in totals:
+            counted.totals.append(value)
+            counted.score_steps += 1
+            counted.now = counted.base + value
+        self.w._show_chain_score("self", counted, final=False)
+        self.tick()
+
+    def shown(self, steps: int, score: int) -> None:
+        self.w._self_fire = (steps, score, True)
+        self.tick()
+
+    def finish(self, steps: int, score: int) -> None:
+        """連鎖が終わり、次の組ぷよが出て、ゲームの点数で確定した。"""
+        self.me.chain_active, self.me.chain_steps, self.me.chain_score = False, steps, score
+        self.w._on_self_chain_end(self.me)
+        self.tick()
+        self.w._close_chain_score("self", "試験")
+        self.tick()
+
+    def test_a_guess_of_the_hidden_row_is_not_told(self) -> None:
+        """1P の 14連鎖: 2 → 3 → 4 → 14 → 8 → 14連鎖と知らせていた。"""
+        self.replay(2, 360, 40, settled=False)
+        self.start()
+        self.total(40, 360, 1260)
+        self.total(2960)
+        self.assertTrue(self.w._scores["self"].chain.live)
+        self.w._scores["self"].chain.live = False
+        self.replay(14, 89320, 40, 360, 1260, 2960, 6980, settled=False)
+        self.shown(14, 89320)
+        self.total(6980, 10820, 17320, 25420)
+        self.assertEqual(self.told, [(0, 0, True)])
+        self.w._scores["self"].chain.live = False
+        self.replay(14, 90700, 40, 360, 1260, 2960, 6980, 10820, 17320, 25420, 33100, 42060, 52300, 63820, 76620)
+        self.shown(14, 90700)
+        self.total(33100, 42060, 52300, 63820, 76620, 90700)
+        self.finish(14, 90700)
+        self.assertEqual(self.told, [(0, 0, True), (14, 90700, True), (14, 90700, False)])
+
+    def test_missed_score_readings_do_not_change_the_steps(self) -> None:
+        self.replay(3, 1000, 40, 360)
+        self.start()
+        self.total(40)
+        self.total(1000)
+        self.finish(3, 1000)
+        self.assertEqual(self.told, [(3, 1000, True), (3, 1000, False)])
+
+    def test_a_wrong_value_is_withdrawn_once(self) -> None:
+        """2P の 5連鎖: 11連鎖 63,240点 → 63,090点 → 5連鎖と知らせ、逆算と食い違った後も4秒間 11連鎖のままだった。"""
+        self.replay(11, 63240, 40, 360)
+        self.start()
+        self.replay(11, 63090, 40, 360, 1500)
+        self.shown(11, 63090)
+        self.assertEqual(self.told, [(11, 63240, True), (0, 0, True)])
+        self.replay(5, 11510, 40, 360, 1500, 5300)
+        self.tick()  # 出している値は 11連鎖のまま、追跡の答えだけが変わった
+        self.shown(5, 11510)
+        self.total(40, 360, 1500, 5300, 11510)
+        self.finish(5, 11510)
+        self.assertEqual(self.told, [(11, 63240, True), (0, 0, True), (5, 11510, False)])
+
+    def test_the_answer_of_the_tracker_withdraws_a_kept_value(self) -> None:
+        """chain_fire.py が前の再現を出し続けていても、追跡の答えと食い違ったら取り下げる。"""
+        self.replay(11, 63090, 40, 360)
+        self.start()
+        self.replay(5, 11510, 40, 360)
+        self.tick()
+        self.assertEqual(self.told, [(11, 63090, True), (0, 0, True)])
+
+    def test_the_game_score_withdraws_a_value(self) -> None:
+        self.replay(1, 40)
+        self.start()
+        self.total(40, 360)
+        self.assertEqual(self.told, [(1, 40, True), (0, 0, True)])
+
+    def test_a_confirmed_score_does_not_go_back_to_zero(self) -> None:
+        """確定した後の、点数の分からない連鎖: (1, 40, False) → (1, 0, True) → (1, 0, False) と知らせていた。"""
+        self.replay(1, 40)
+        self.start()
+        self.total(40)
+        self.finish(1, 40)
+        first = [(1, 40, True), (1, 40, False)]
+        self.assertEqual(self.told, first)
+        self.me.chain_expected = None
+        self.start()
+        self.shown(1, 0)
+        self.finish(1, 0)
+        self.assertEqual(self.told, first)
+        for _ in range(30):
+            self.tick()
+        self.assertEqual(self.told, [*first, None])
+
+    def test_boards_cleared_at_the_end_of_a_match_are_not_a_chain(self) -> None:
+        self.start()
+        self.shown(1, 0)
+        self.finish(1, 0)
+        for _ in range(30):
+            self.tick()
+        self.assertEqual(self.told, [])
+
+    def test_a_chain_without_a_replay_is_told_by_the_game_score(self) -> None:
+        self.start()
+        self.assertEqual(self.told, [])
+        self.total(40)
+        self.total(360)
+        self.finish(2, 0)
+        self.assertEqual(self.told, [(0, 0, True), (2, 360, False)])
+
+    def test_a_result_is_told_before_the_next_chain(self) -> None:
+        """確定と同じ回に次の連鎖が始まっても、前の連鎖の結果を飛ばさない。"""
+        self.replay(1, 40)
+        self.start()
+        self.total(40)
+        self.w._show_chain_score("self", self.w._scores["self"].take(), final=True)
+        self.replay(2, 360, 40)
+        self.start()
+        self.assertEqual(self.told, [(1, 40, True), (1, 40, False), (2, 360, True)])
+
+    def test_a_value_that_fits_the_game_is_not_computed_again(self) -> None:
+        """知らせた値がゲームの点数と合っていれば、途中の盤面で決め直さない(2026-12-31: 12連鎖 73,280点 → 85,040点)。"""
+        self.replay(3, 1000, 40, 360)
+        self.start()
+        calls: list = []
+        self.me.refine_chain = lambda totals: calls.append(list(totals)) or False
+        self.w._refine_chain("self")
+        self.w._scores["self"].chain.totals.append(40)
+        self.w._refine_chain("self")
+        self.assertEqual(calls, [])
+        self.w._scores["self"].chain.totals.append(500)  # 合わなくなった
+        self.w._refine_chain("self")
+        self.assertEqual(calls, [[40, 500]])
+
+    def test_the_all_clear_bonus_does_not_withdraw_a_value(self) -> None:
+        """全消しの2,100点が最後の段と一緒に入っても、連鎖中とだけの知らせに戻さない。"""
+        self.replay(1, 40)
+        self.start()
+        self.total(2140)
+        self.finish(1, 40)
+        self.assertEqual(self.told, [(1, 40, True), (1, 2140, False)])
+
+    def test_points_of_the_down_key_are_not_a_chain(self) -> None:
+        """盤面の読み違いを連鎖と数えた時、下キーの10点を連鎖の点数にしない。"""
+        self.start()
+        self.w._self_fire = (1, 0, True)
+        self.total(10)
+        self.finish(1, 0)
+        self.assertEqual(self.told, [])
+
+    def test_the_rest_of_a_confirmed_chain_does_not_replace_the_result(self) -> None:
+        """追跡が最後の段だけを別の連鎖と見ていても、確定した結果を消さない(2026-12-31: 16連鎖 128,700点 → 1連鎖 40点)。"""
+        self.start()
+        self.total(40)
+        self.total(360)
+        self.w._close_chain_score("self", "次の組ぷよが出た")  # 追跡はまだ連鎖中
+        self.tick()
+        self.me.chain_active, self.me.chain_steps, self.me.chain_score = False, 1, 40
+        self.w._on_self_chain_end(self.me)
+        for _ in range(30):
+            self.tick()
+        self.assertEqual(self.told, [(0, 0, True), (2, 360, False), None])
+
+    def test_a_lost_board_is_not_a_result(self) -> None:
+        """負けて盤面が消えたのを、連鎖の結果にしない(2026-12-31: 3連鎖・点数なしと知らせた)。"""
+        self.start()
+        self.shown(2, 0)
+        self.me.chain_dropped = 55
+        self.w._on_game_over(self.w._now, "self", self.me)
+        self.me.chain_active, self.me.chain_steps, self.me.chain_score = False, 3, 0
+        self.w._on_self_chain_end(self.me)
+        self.tick()
+        self.assertEqual(self.told, [(0, 0, True), None])
+
+
+class PlacedTest(unittest.TestCase):
+    """置いた手を教わった時の値。画像の代わりに、読み取った盤面を直接渡す。"""
+
+    # 置いた順。1列目を13段目まで積み、最後の手で発火する。見えない13段目の紫が3連鎖目になる
+    MOVES = (((0, 0, "Y"), (0, 1, "G")), ((0, 2, "B"), (0, 3, "G")), ((0, 4, "B"), (0, 5, "G")), ((0, 6, "B"), (0, 7, "G")),
+             ((0, 8, "B"), (0, 9, "P")), ((0, 10, "P"), (0, 11, "P")), ((1, 0, "R"), (0, 12, "P")), ((2, 0, "R"), (1, 1, "Y")),
+             ((3, 0, "R"), (2, 1, "Y")), ((5, 0, "B"), (3, 1, "Y")), ((4, 0, "R"), (4, 1, "G")))
+    AFTER = (("B", "Y"), ("G", "Y"), ("B", "G"))
+
+    def play(self, taught, matches: int = 1) -> list:  # noqa: ANN001
+        """MOVES の対局を matches 回続けて流し、最後の対局の連鎖中に知らせた値を返す。taught: 教える手番。"""
+        screen = SimpleNamespace(cells=grid([]), nexts=(), score=ScoreReading(total=0))
+        w = SideWatch("1p", SimpleNamespace(read=lambda *_a: screen.score), lambda _text: None)
+        w.begin(0.0)
+        player = SimpleNamespace(geometry=lambda: None, next_rects=(0, 1))
+        colors = chain_watch.COLOR_LETTERS
+        pairs = [(colors[b[2]], colors[a[2]]) for a, b in self.MOVES] + [(colors[a], colors[b]) for a, b in self.AFTER]
+        t, told = 0.0, []
+
+        def show(cells, seconds: float, turn: int, falling=None) -> None:  # noqa: ANN001
+            nonlocal t
+            screen.cells = [["empty"] * 6] + [row[:] for row in cells[1:]]  # 13段目は見えない
+            if falling:
+                screen.cells[1][2] = falling
+            screen.nexts = pairs[turn + 1], pairs[turn + 2]
+            for _ in range(round(seconds * FPS)):
+                w.read(t, None, player, (0, 0))
+                told.extend(w.take_news())
+                t += 1 / FPS
+
+        reading = lambda *_a, **_k: SimpleNamespace(  # noqa: E731
+            cells=[row[:] for row in screen.cells], pending_garbage=0, eyeless_cells=frozenset(), banner_score=0.0)
+        with patch.object(chain_watch, "read_board", reading), \
+                patch.object(chain_watch, "read_next", lambda _f, rect, _o: screen.nexts[rect]):
+            for _match in range(matches):
+                board = grid([])
+                screen.score = ScoreReading(total=0)
+                show(board, 1.6, -1)  # 盤面が1秒空なら、新しい試合とみなす
+                told.clear()
+                for turn, cells in enumerate(self.MOVES):
+                    show(board, 0.1, turn, pairs[turn][1])
+                    if turn in taught:
+                        w.learn(turn, chain_watch.read_placement(cells))
+                    show(board, 0.4, turn, pairs[turn][1])
+                    for x, y, color in cells:
+                        board[12 - y][x] = colors[color]
+                    show(board, 0.3, turn)
+                total, k = 0, 0
+                while (step := pop_step(board, k)) is not None:
+                    popped = [row[:] for row in board]
+                    for r, c in poppable_cells(board):
+                        popped[r][c] = "empty"
+                    show(popped, 0.1, turn)
+                    show(board, 0.1, turn)
+                    screen.score = ScoreReading(step=(40, 1))
+                    show(popped, 0.4, turn)
+                    board, k, total = step[0], k + 1, total + step[1]
+                    screen.score = ScoreReading(total=total)
+                    show(board, 0.4, turn)
+        self.assertEqual((k, total), (3, 1000))
+        return told
+
+    def test_a_taught_hidden_puyo_is_counted_from_the_start(self) -> None:
+        self.assertEqual(self.play(range(len(self.MOVES)))[0], (3, 1000, True))
+
+    def test_hands_are_used_in_the_next_match_too(self) -> None:
+        """前の試合の最後の手番を、次の試合の始めに当てはめない(2026-12-31: 手番0 を手番40 に直し、その試合の手を使えなかった)。"""
+        self.assertEqual(self.play(range(len(self.MOVES)), matches=3)[0], (3, 1000, True))
+
+    def test_the_last_hand_of_a_match_does_not_move_the_next_one(self) -> None:
+        """前の試合の最後の手と、次の試合の初手が同じ色でも、手番を進めない。試合の切り替わりの前に届いても、後に届いても。"""
+        pair, cells = ("yellow", "yellow"), chain_watch.read_placement([(0, 11, "Y"), (0, 12, "Y")])
+        for late in (False, True):
+            with self.subTest(late=late):
+                w = SideWatch("1p", _reader(), lambda _text: None)
+                w.begin(0.0)
+                if not late:
+                    w.learn(40, cells)
+                w._reset_game(10.0)
+                if late:
+                    w.learn(40, cells)
+                me = w.trackers["self"]
+                me.turn, me.current_pair, me.next1, me.next2 = 0, pair, ("blue", "red"), ("red", "red")
+                w._now = 12.0
+                self.assertEqual(w._same_turn(me, SimpleNamespace(t=12.0, next1=me.next1, next2=me.next2)), [])
+                self.assertEqual(me.turn, 0)
+                w.learn(0, chain_watch.read_placement([(0, 0, "Y"), (0, 1, "Y")]))
+                w._hint(me)
+                self.assertEqual(me._placement_hint, (pair, {(12, 0): "yellow", (11, 0): "yellow"}))
+
+    def test_a_missed_end_of_a_match_is_found_by_the_taught_turn(self) -> None:
+        """次の試合に気づかなくても、教わった手番が 0 に戻れば数え直す(全消しを持ったまま試合が終わった時)。"""
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        w.begin(0.0)
+        me = w.trackers["self"]
+        me.turn, me.current_pair, me.all_clear = 43, ("red", "red"), True
+        w.learn(42, chain_watch.read_placement([(0, 0, "R"), (0, 1, "R")]))
+        w.learn(0, chain_watch.read_placement([(0, 0, "Y"), (0, 1, "G")]))
+        snap = SimpleNamespace(t=5.0, next1=("blue", "red"), next2=("red", "red"))
+        w._now = 5.0
+        self.assertEqual([e.kind for e in w._same_turn(me, snap)], ["spawn"])
+        me = w.trackers["self"]
+        self.assertEqual((me.turn, sorted(me.current_pair), me.next1, me.all_clear), (0, ["green", "yellow"], snap.next1, False))
+        w._hint(me)
+        self.assertIsNotNone(me._placement_hint)
+        self.assertEqual(w._same_turn(me, snap), [])
+
+    def test_a_missing_hand_leaves_the_value_open(self) -> None:
+        """13段目に置いた手や、発火した手を教わっていなければ、分かるまで数字を出さない。"""
+        for missing in (6, 10):
+            with self.subTest(missing):
+                self.assertEqual(self.play(set(range(len(self.MOVES))) - {missing})[0], (0, 0, True))
+        self.assertEqual(self.play(())[0], (0, 0, True))
+
+    def test_a_hand_of_other_colors_is_not_used(self) -> None:
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        w.begin(0.0)
+        me = w.trackers["self"]
+        me.turn, me.current_pair = 0, ("red", "green")
+        w.learn(0, chain_watch.read_placement([(0, 0, "B"), (0, 1, "G")]))
+        w._hint(me)
+        self.assertIsNone(me._placement_hint)
+        w.learn(0, chain_watch.read_placement([(0, 0, "R"), (0, 1, "G")]))
+        w._hint(me)
+        self.assertEqual(me._placement_hint, (("red", "green"), {(12, 0): "red", (11, 0): "green"}))
+
+    def test_a_taught_turn_repairs_a_missed_pair(self) -> None:
+        """同じ組ぷよが続いて出現を見落としても、教わった手番に追いつく(2026-12-31: 以後の手を全部使えず「発火中」だけになった)。"""
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        w.begin(0.0)
+        me = w.trackers["self"]
+        same, last = ("purple", "blue"), ("green", "blue")
+        me.turn, me.current_pair, me.next1, me.next2 = 34, same, same, last
+        snap = SimpleNamespace(t=1.0, next1=same, next2=last)
+        w._now = 1.0
+        w.learn(35, chain_watch.read_placement([(0, 0, "B"), (0, 1, "P")]))
+        self.assertEqual(w._same_turn(me, snap), [], "ふつうの検出を少し待つ")
+        w._now = snap.t = 1.0 + chain_watch.CATCH_UP_SEC + 0.01
+        self.assertEqual([e.kind for e in w._same_turn(me, snap)], ["spawn"])
+        self.assertEqual((me.turn, me.current_pair, me.next1, me.next2), (35, same, same, last))
+        self.assertEqual(w._same_turn(me, snap), [])
+
+    def test_a_turn_counted_twice_is_put_back(self) -> None:
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        w.begin(0.0)
+        me = w.trackers["self"]
+        me.turn, me.current_pair = 6, ("green", "blue")
+        me.pair_by_turn = {5: ("red", "red"), 6: me.current_pair}
+        w.learn(5, chain_watch.read_placement([(0, 0, "B"), (0, 1, "G")]))
+        self.assertEqual(w._same_turn(me, SimpleNamespace(t=0.0)), [])
+        self.assertEqual(me.turn, 5)
+
+    def test_hands_of_the_last_match_are_dropped(self) -> None:
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        cells = chain_watch.read_placement([(0, 0, "R"), (0, 1, "G")])
+        for turn in (5, 6, 0):
+            w.learn(turn, cells)
+        self.assertEqual(w._placements, {0: cells})
+
+    def test_rejects_wrong_cells(self) -> None:
+        for cells in ([], [(6, 0, "R")], [(0, 13, "R")], [(0, 0, "X")], [(0, 0, "R"), (0, 0, "G")], [(0, 0, "R"), (1, 0, "G"), (2, 0, "B")]):
+            with self.subTest(cells), self.assertRaises(ValueError):
+                chain_watch.read_placement(cells)
+
+    def test_the_watch_passes_hands_to_the_side(self) -> None:
+        w = ChainWatch(WINDOW, ["2p"], None)
+        w.placed("1p", 0, [(0, 0, "R")])  # 読んでいないサイドは無視する
+        w.placed("2p", 3, [(0, 0, "R"), (0, 1, "G")])
+        w._step(0.0, blank())
+        self.assertEqual(w._sides["2p"]._placements, {3: {(12, 0): "red", (11, 0): "green"}})
+
+
+class ChainWatchTest(unittest.TestCase):
+    def setUp(self) -> None:
+        isolation.reset()
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        self.patch(chain_watch.ScoreReader, "load", lambda _path: _reader())
+        self.told: list[tuple[float, str, object]] = []
+        self.t = 0.0
+
+    def patch(self, owner, name: str, value) -> None:  # noqa: ANN001
+        p = patch.object(owner, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def watch(self, *sides: str, log_path: Path | None = None) -> ChainWatch:
+        w = ChainWatch(WINDOW, list(sides), log_path)
+        w.changed.connect(lambda side, value: self.told.append((self.t, side, value)), QtCore.Qt.ConnectionType.DirectConnection)
+        return w
+
+    def play(self, w: ChainWatch, until: float, *scenes: Scene, menu_until: float = 0.0, extra=None) -> None:  # noqa: ANN001
+        """画面を until 秒まで流す。"""
+        while self.t < until:
+            img = blank()
+            if self.t >= menu_until:
+                for scene in scenes:
+                    scene.draw(img, self.t)
+            if extra is not None:
+                extra(img)
+            r = w._region
+            w._step(self.t, img[r.top:r.top + r.height, r.left:r.left + r.width])
+            self.t += 1 / FPS
+
+    def values(self, side: str) -> list:
+        return [value for _t, s, value in self.told if s == side]
+
+    def assert_chain(self, side: str, scene: Scene, steps: int, score: int) -> None:
+        """連鎖中 → 終わり → 2秒後に None の順に届いた。"""
+        values = self.values(side)
+        self.assertEqual(values[-3:], [(steps, score, True), (steps, score, False), None], self.told)
+        self.assertTrue(all(v is not None and v[2] for v in values[:-2]), values)
+        (fired, *_), (ended, *_), (gone, *_) = [row for row in self.told if row[1] == side][-3:]
+        self.assertLess(fired, scene.end)
+        self.assertGreaterEqual(ended, scene.end)
+        # 点数表示で確定した時から数えるので、終わりの知らせからは少し長いことがある
+        self.assertGreaterEqual(gone - ended, chain_watch.FIRE_RESULT_HOLD_SEC - 0.05)
+        self.assertLess(gone - ended, chain_watch.FIRE_RESULT_HOLD_SEC + 1.1)
+
+    def test_a_chain_is_told_until_two_seconds_after_the_end(self) -> None:
+        for make, side, steps, score in ((one, "1p", 2, 360), (two, "2p", 1, 100)):
+            with self.subTest(side):
+                self.told, self.t = [], 0.0
+                scene = make(2.5)
+                self.play(self.watch(side), scene.end + 4.0, scene)
+                self.assert_chain(side, scene, steps, score)
+                self.assertEqual({s for _t, s, _v in self.told}, {side})
+
+    def test_a_hidden_puyo_is_not_guessed(self) -> None:
+        """見えない13段目で連鎖が伸びる時は、落ちてきて分かるまで連鎖中とだけ知らせる。"""
+        scene = hidden(2.5)
+        self.play(self.watch("1p"), scene.end + 4.0, scene)
+        values = self.values("1p")
+        self.assertEqual(values[0], (0, 0, True))
+        self.assertEqual([v for v in values if v not in ((0, 0, True), (3, 1000, True))], [(3, 1000, False), None], self.told)
+        self.assertLessEqual(len(values), 4)
+
+    def test_two_chains_at_once_are_not_mixed(self) -> None:
+        a, b = one(2.5), two(2.8)
+        self.play(self.watch("1p", "2p"), a.end + 4.0, a, b)
+        self.assert_chain("1p", a, 2, 360)
+        self.assert_chain("2p", b, 1, 100)
+
+    def test_starts_before_the_boards_are_on_the_screen(self) -> None:
+        w = self.watch("1p", "2p")
+        scene = one(9.0)
+        self.play(w, 5.0, scene, menu_until=5.0)
+        self.assertFalse(w._playing())
+        self.assertEqual(w._region, WINDOW.region())
+        self.play(w, scene.end + 4.0, scene, menu_until=5.0)
+        self.assert_chain("1p", scene, 2, 360)
+        self.assertEqual(w._calibration.self_player.board_quad, PLAYERS["1p"].board_quad)
+        self.assertLess(w._region.width, W, "対局中は、盤面の周りだけを取る")
+
+    def test_the_position_is_fitted_again_after_the_boards_are_gone(self) -> None:
+        """始めの画面で合わせた位置のままにしない(少しずれた所に盤面が出ても、対局ごとに合わせ直す)。"""
+        w = self.watch("1p")
+        scene = one(60.0)
+        self.play(w, 2.0, scene)
+        self.assertTrue(w._sides["1p"].placed)
+        self.play(w, 7.0, scene, menu_until=7.0)
+        self.assertFalse(w._playing(), "盤面が無くなったのに、対局中のまま")
+        self.assertEqual((w._region, w._calibration), (WINDOW.region(), w._layout))
+        shifted = np.float32([[1, 0, 6], [0, 1, 4]])
+        for _ in range(FPS):
+            img = blank()
+            scene.draw(img, 0.0)
+            img = cv2.warpAffine(img, shifted, (W, H), borderValue=(200, 200, 200))
+            r = w._region
+            w._step(self.t, img[r.top:r.top + r.height, r.left:r.left + r.width])
+            self.t += 1 / FPS
+        self.assertEqual(w._calibration.self_player.board_quad[0], (278.0, 163.0))
+        self.assertEqual(self.told, [])
+
+    def test_a_match_that_ends_during_a_chain_is_cleared(self) -> None:
+        w = self.watch("1p")
+        scene = one(2.5)
+        self.play(w, scene.at + 0.8, scene)
+        self.assertEqual(self.values("1p")[-1], (2, 360, True))
+        self.play(w, self.t + chain_watch.LOST_IN_CHAIN_SEC + 1.0, scene, menu_until=999.0)
+        self.assertIsNone(self.values("1p")[-1])
+        self.assertFalse(w._playing())
+
+    def test_pairs_without_a_board_do_not_start_a_match(self) -> None:
+        """対局前の「VS」の画面では、設定の青い帯をネクスト枠の組ぷよと読むことがある。"""
+        def frames(img: np.ndarray) -> None:
+            for x, y, w, h in PLAYERS["1p"].next_rects:
+                for k in range(2):
+                    _puyo(img, x, y + h / 2 * k, x + w, y + h / 2 * (k + 1), "blue")
+
+        w = self.watch("1p")
+        self.play(w, 3.0, menu_until=99.0, extra=frames)
+        self.assertFalse(w._playing())
+
+    def test_works_without_the_digit_samples(self) -> None:
+        self.patch(chain_watch.ScoreReader, "load", lambda _path: None)
+        scene = one(2.5)
+        self.play(self.watch("1p"), scene.end + 4.0, scene)
+        self.assert_chain("1p", scene, 2, 360)
+
+    def test_rejects_wrong_sides(self) -> None:
+        for sides in ([], ["3p"], ["1p", "1p"]):
+            with self.subTest(sides), self.assertRaises(ValueError):
+                ChainWatch(WINDOW, sides, None)
+
+
+class FakeCapture:
+    """画面の代わり。grab: 取るたびに呼ぶ。"""
+
+    grabs = 0
+    image: np.ndarray
+    error: Exception | None = None
+
+    dxgi_grabs = mss_grabs = 0
+
+    def close(self) -> None:
+        pass
+
+    def __call__(self, area):  # noqa: ANN001, ANN204
+        cls = type(self)
+        cls.grabs += 1
+        if cls.error is not None:
+            raise cls.error
+        left, top, width, height = area
+        return cls.image[top:top + height, left:left + width]
+
+
+class StopTest(unittest.TestCase):
+    """本物のスレッドで、始めて止める。"""
+
+    def setUp(self) -> None:
+        isolation.reset()
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log = Path(folder.name) / "logs" / "chain.txt"
+        self.capture = type("Capture", (FakeCapture,), {"image": blank()})
+        one(1000.0).draw(self.capture.image, 0.0)
+        p = patch.object(chain_watch, "ScreenGrabber", self.capture)
+        p.start()
+        self.addCleanup(p.stop)
+        before = cv2.getNumThreads()
+        self.addCleanup(cv2.setNumThreads, before)
+        cv2.setNumThreads(6)
+        self.told: list = []
+        self.failures: list[str] = []
+
+    def make(self) -> ChainWatch:
+        w = ChainWatch(WINDOW, ["1p", "2p"], self.log)
+        direct = QtCore.Qt.ConnectionType.DirectConnection
+        w.changed.connect(lambda *a: self.told.append(a), direct)
+        w.failed.connect(self.failures.append, direct)
+        self.addCleanup(w.stop)
+        return w
+
+    def wait_for(self, done) -> None:  # noqa: ANN001
+        limit = time.monotonic() + 10.0
+        while not done():
+            self.assertLess(time.monotonic(), limit, "待っても起きない")
+            time.sleep(0.005)
+
+    def test_stop_before_start(self) -> None:
+        w = self.make()
+        w.stop()
+        w.start()  # 止めた後は始めない
+        w.stop()
+        self.assertEqual((self.capture.grabs, self.log.exists(), cv2.getNumThreads()), (0, False, 6))
+
+    def test_nothing_happens_after_stop(self) -> None:
+        w = self.make()
+        step = w._step
+
+        def busy(t: float, frame) -> None:  # noqa: ANN001  毎回知らせて、記録も書く
+            step(t, frame)
+            w._log("読んだ")
+            w.changed.emit("1p", None)
+
+        w._step = busy
+        w.start()
+        self.wait_for(w._playing)
+        self.assertEqual(cv2.getNumThreads(), cv_threads.OPENCV_THREADS)
+        w.stop()
+        after = (self.capture.grabs, len(self.told), self.log.read_text(encoding="utf-8"))
+        self.assertIn("対局の盤面が見えた", after[2])
+        self.assertEqual(after[2].count("読んだ"), after[1])
+        w._log("止めた後")
+        time.sleep(0.2)
+        w.stop()
+        self.assertEqual((self.capture.grabs, len(self.told), self.log.read_text(encoding="utf-8")), after)
+        self.assertEqual((cv2.getNumThreads(), self.failures), (6, []))
+
+    def test_stop_while_reading(self) -> None:
+        """1枚を読んでいる途中で止めると、読み終わるまで戻らない。"""
+        w = self.make()
+        reading, finished = threading.Event(), []
+
+        def slow(_t: float, _frame) -> None:  # noqa: ANN001
+            reading.set()
+            time.sleep(0.2)
+            finished.append(1)
+
+        w._step = slow
+        w.start()
+        self.assertTrue(reading.wait(5.0))
+        w.stop()
+        self.assertEqual(len(finished), 1)
+        self.assertTrue(w.isFinished())
+
+    def test_a_failure_is_told_and_logged(self) -> None:
+        self.capture.error = OSError("画面を取れない")
+        w = self.make()
+        w.start()
+        self.wait_for(lambda: self.failures)
+        w.stop()
+        self.assertIn("画面を取れない", self.failures[0])
+        self.assertIn("Traceback", self.log.read_text(encoding="utf-8"))
+        self.assertEqual(cv2.getNumThreads(), 6)
+
+    def test_threads_are_restored_after_the_last_user(self) -> None:
+        w = self.make()
+        w.start()
+        cv_threads.hold()  # 反対側の支援モード
+        w.stop()
+        self.assertEqual(cv2.getNumThreads(), cv_threads.OPENCV_THREADS)
+        cv_threads.release()
+        self.assertEqual(cv2.getNumThreads(), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

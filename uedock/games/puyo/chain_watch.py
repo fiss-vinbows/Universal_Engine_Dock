@@ -1,0 +1,581 @@
+"""撃った連鎖の連鎖数と点数を知らせる部品。
+
+思考エンジンも支援モードも使わずにゲームの画面を読み、サイドごとの (連鎖数, 点数, 連鎖中か) を changed で知らせる。
+値の決め方は支援モードと同じ(chain_fire.py)だが、確かになるまで知らせない(SideWatch.tell)。画面には何も出さない。
+
+- 渡されたサイドを、1つのスレッドで、1回に1枚の画面から読む。どちらのサイドも「自分」として、互いに関わりなく読む。
+- 対局の画面より前から始めてよい。盤面とネクスト枠の組ぷよが見えるまで待ち、対局ごとに、見えた盤面の矩形へ位置を合わせ直す。
+  対局の外では None のまま知らせない。
+- 使う側が置いた手を知っていれば placed で渡せる(渡さなくても動く)。見えない13段目の中身が分かり、連鎖の始めから値を知らせられる。
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+from collections import deque
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from PySide6 import QtCore
+
+from ...capture.game_window import GameWindow
+from ...capture.screen_capture import CaptureRegion
+from ...paths import config_dir
+from ...recording import ScreenGrabber
+from . import cv_threads
+from .capture.calibrate import CalibrationResult, PlayerCalibration
+from .capture.window_detect import fit_to_image, layout_calibration
+from .chain_fire import (
+    ALL_CLEAR_BANNER_MIN_SCORE,
+    ALL_CLEAR_SCORE,
+    FIRE_RESULT_HOLD_SEC,
+    GAME_OVER_MIN_DROPPED,
+    SCORE_DIGITS_NAME,
+    ChainFireMeter,
+    Fire,
+)
+from .chain_score import MIN_STEP_SCORE
+from .engine.background import LogWriter
+from .engine.chain_infer import hidden_row_settled, totals_fit
+from .engine.chain_sim import simulate_chain
+from .engine.perf_meter import TickStats
+from .engine.puyo_field import COLS, ROWS
+from .engine.tracker import PlayerTracker, Snapshot, count_puyos, pair_known
+from .vision.banner_detector import AllClearBannerDetector
+from .vision.board_reader import read_board, read_next
+from .vision.cell_classifier import EMPTY
+from .vision.score_reader import ScoreReader
+
+API_VERSION = 1  # 約束(名前・渡す物・知らせる値)を変える時に上げる
+
+SIDES = ("1p", "2p")
+# 対局中に画面を読む間隔(秒)
+TICK_INTERVAL_SEC = 0.033
+# 対局を待つ間に画面を見る間隔と、対局中に盤面の矩形を探す間隔(秒)
+SEEK_INTERVAL_SEC = 0.2
+# ネクスト枠の2組と、盤面の矩形か点数欄が、この回数続けて見えたら、対局が始まったとする
+SEEK_FRAMES = 3
+# 盤面の矩形は、積みがこれより多いと見つからない。それより後は、計算した位置(か前に合わせた位置)のまま読む
+PLACE_MAX_PUYOS = 24
+# ネクスト枠の2組がこの秒数見えなければ、対局が終わったとする。連鎖中は、演出で隠れることがあるので長く待つ
+LOST_SEC = 3.0
+LOST_IN_CHAIN_SEC = 10.0
+# 盤面の周りに足す余白(盤面の幅に対する割合)。合わせ直して位置が少し動いても、取る範囲を変えないため
+REGION_MARGIN = 0.1
+# 次の手番の手を教わってから、この秒数までに出現を見つけられなければ、見落としたとみなす(置くまでは0.3秒以上かかる)
+CATCH_UP_SEC = 0.15
+# 一度に進める手番の数の上限。これより離れていれば、前の試合の終わりに教わった手とみなす
+CATCH_UP_TURNS = 3
+# 試合の切り替わりを見つけた時、教わった手番がこれより後なら、前の試合の物として捨てる(次の試合の初手は、先に届いていることがある)
+FIRST_TURNS = 2
+# placed で渡す色の文字
+COLOR_LETTERS = {"R": "red", "G": "green", "B": "blue", "Y": "yellow", "P": "purple"}
+
+Placement = dict[tuple[int, int], str]  # 置いたマス (行, 列) → 色。行は上から(0 が13段目)
+
+
+def read_placement(cells: Sequence[Sequence]) -> Placement:
+    """placed の cells [(列, 段, 色), …] を、追跡で使う形に直す。正しくなければ ValueError。"""
+    out: Placement = {}
+    for x, y, color in cells:
+        if not (0 <= x < COLS and 0 <= y < ROWS) or color not in COLOR_LETTERS:
+            raise ValueError(f"置いた手が正しくありません: {cells}")
+        out[ROWS - 1 - y, x] = COLOR_LETTERS[color]
+    if not 1 <= len(out) <= 2 or len(out) != len(cells):
+        raise ValueError(f"置いた手が正しくありません: {cells}")
+    return out
+
+
+class SideWatch(ChainFireMeter):
+    """1つのサイドの追跡と、撃った連鎖の値。時刻はすべて、読み始めてからの秒。
+
+    chain_fire.py の値(_self_fire)は、連鎖の途中で何度も変わることがある。支援モードと違って置いた手を知らないので、
+    見えない13段目を推測で補った再現が外れやすい(2026-12-31: 14連鎖を 2 → 3 → 4 → 14 → 8 → 14連鎖と知らせた)。
+    そこで、知らせる値は tell で別に決める。1つの連鎖で知らせる連鎖数・点数は、多くても途中に1つと、終わりに1つだけ。"""
+
+    solo = True
+    enemy_score = False
+
+    def __init__(self, side: str, score_reader: ScoreReader | None, log: Callable[[str], None], score_tick: int = 0) -> None:
+        self.side = side
+        self._write = log
+        self._now = 0.0
+        self.playing = False  # 対局の盤面が見えている
+        self.placed = False  # この対局で、見えた盤面の矩形に位置を合わせた
+        self.lost_game = False  # 負けて盤面が消えたのを見た(ChainWatch が受け取って戻す)
+        self.seen = 0  # 対局を待つ間に、ネクスト枠の2組が続けて見えた回数
+        self._last_seen = 0.0
+        self._init_chain_fire(score_reader)
+        self._score_tick = score_tick  # 2つのサイドの点数欄を、違う回に読む
+        self._placements: dict[int, Placement] = {}  # 教わった、置いた手(手番ごと)
+        self._last_placed = -1  # 最後に教わった手番
+        self._learned_at = 0.0  # その手番を最初に教わった時刻
+        self._restarted = False  # 教わった手番が戻った(次の試合が始まった)
+        self._reset_game()
+
+    def _log(self, text: str) -> None:
+        self._write(f"{self.side} {text}")
+
+    def _fire_clock(self) -> float:
+        return self._now or 0.0
+
+    def _reset_game(self, t: float = 0.0) -> None:
+        self._reset_chain_fire()
+        self._self_fire_first = None
+        self._told: Fire | None = None  # 最後に知らせることにした値
+        self._news: list[Fire | None] = []  # まだ渡していない、知らせる値(古い順)
+        self._sure: tuple[int, int] | None = None  # 今の連鎖で知らせた (連鎖数, 点数)
+        self._doubt = False  # 知らせた値が外れていた。この連鎖は、終わりまで連鎖中とだけ知らせる
+        self._settled_key: tuple | None = None
+        self._settled = False
+        if self._last_placed > FIRST_TURNS:
+            self._placements.clear()
+            self._last_placed = -1
+        self._closed = False  # 今の連鎖は、もう結果を知らせた(か、負けで消えた盤面だった)。次の連鎖まで何も知らせない
+        self._hinted: tuple[int, Placement] | None = None  # 追跡に渡した手
+        self._used: set[int] = set()  # 追跡に手を渡した手番
+        self._refused: tuple[int, Placement] | None = None  # 色が違うので使わなかった手
+        self._known_from: int | None = None  # この手番から今までの、置いた手を全部知っている
+        self._full_from: dict[int, int] = {}  # 12段目まで埋まった列 → そうなった手番
+        self.trackers = {"self": PlayerTracker()}
+        self._detector = AllClearBannerDetector()
+        self.placed = False
+
+    def _on_self_chain_end(self, me: PlayerTracker) -> None:
+        super()._on_self_chain_end(me)
+        # 支援モードは次の思考が届くまで出しておく。ここには思考が無いので、点数表示で確定しない時もこの秒数で消す
+        self._self_fire_end = self._fire_clock() + FIRE_RESULT_HOLD_SEC
+
+    def _on_game_over(self, t: float, who: str, tr: PlayerTracker) -> None:
+        super()._on_game_over(t, who, tr)
+        if tr.chain_dropped >= GAME_OVER_MIN_DROPPED:
+            self.lost_game = True
+            counted = self._scores["self"].chain
+            if counted is None or counted.actual <= 0:  # 点数欄が増えていない: 負けて盤面が消えただけ
+                self._closed = True
+                self._tell(None)
+
+    def begin(self, t: float) -> None:
+        """対局の盤面が見えた。"""
+        self._reset_game(t)
+        self.playing, self.seen, self._last_seen = True, 0, t
+        self._log(f"[{t:7.2f}s] 対局の盤面が見えた")
+
+    def end(self, t: float) -> None:
+        """対局の画面でなくなった。"""
+        self._reset_game(t)
+        self.playing = False
+        self._log(f"[{t:7.2f}s] 対局の画面でなくなった")
+
+    def score_visible(self, frame_bgr: np.ndarray, player: PlayerCalibration, origin: tuple[int, int]) -> bool:
+        """点数欄を読めるか(数字の見本が無ければ False)。"""
+        return self._score_reader is not None and self._score_reader.read(frame_bgr, player.geometry(), origin) is not None
+
+    def puyos(self) -> int:
+        return count_puyos(self.trackers["self"].settled)
+
+    def take_news(self) -> list[Fire | None]:
+        """前に受け取った後に決まった、知らせる値(古い順)。"""
+        news, self._news = self._news, []
+        return news
+
+    def _on_self_chain_start(self) -> None:
+        super()._on_self_chain_start()
+        if self._self_fire is self._self_fire_first:  # 追跡が途中で区切った連鎖の続きではない
+            self._sure, self._doubt = None, False
+        self._closed = False
+        me = self.trackers["self"]
+        if self._placements or self._hinted is not None:
+            now = "あり" if self._hinted is not None and self._hinted[0] == me.turn else "なし"
+            self._log(f"[{self._now:7.2f}s] 教わった手: 発火した手番{me.turn} は{now}・続けて知っているのは手番{self._known_from} から")
+
+    def _on_fire_changed(self, who: str) -> None:
+        # ゲームの点数で確定した値は、すぐ次の連鎖の値に置き換わることがあるので、ここで受け取る
+        if self._self_fire is not None and not self._self_fire[2] and self._self_fire[1] >= MIN_STEP_SCORE:
+            self._tell(self._self_fire)
+            # 確定した後に追跡が見ている残りは、同じ連鎖の最後の段(2026-12-31: 16連鎖 128,700点を、0.2秒で1連鎖 40点に変えた)
+            self._closed = self.trackers["self"].chain_active
+
+    # ---- 置いた手 ----
+
+    def learn(self, turn: int, cells: Placement) -> None:
+        """turn 手番(0 から)の組ぷよの置き場所を教わる。同じ手番をもう一度教わったら、後の物を使う。"""
+        if turn < self._last_placed:
+            self._placements.clear()  # 手番が戻った: 次の試合
+            self._restarted = True
+        if turn != self._last_placed:
+            self._learned_at = self._now
+        self._last_placed = turn
+        self._placements[turn] = cells
+
+    def _same_turn(self, me: PlayerTracker, snap: Snapshot) -> list[TrackerEvent]:
+        """教わった手番と、追跡の手番がずれていたら直す。"""
+        turn, cells = self._last_placed, self._placements.get(self._last_placed)
+        if self._restarted and not me.chain_active:
+            self._restarted = False
+            if cells is not None and len(cells) == 2 and me.turn > turn + CATCH_UP_TURNS and pair_known(snap.next1) and pair_known(snap.next2):
+                # 全消しを持ったまま試合が終わると、次の試合の検出が遅れる(2026-12-31: 前の試合の手番を数え続け、13連鎖の間、値を出せなかった)
+                self._log(f"[{self._now:7.2f}s] 教わった手番が {turn} に戻ったので、新しい試合として追跡状態と色の割当をリセット")
+                self._reset_game(self._now)
+                self._on_new_game_found()
+                first, second = cells.values()
+                return self.trackers["self"].catch_up(snap, turn, (first, second))
+        if cells is None or me.current_pair is None or me.chain_active or turn == me.turn:
+            return []
+        fits = [p for p in (me.next1, me.current_pair) if p is not None and self._fits(cells, p)]
+        if turn > me.turn:
+            if turn - me.turn > CATCH_UP_TURNS or not fits or self._now - self._learned_at < CATCH_UP_SEC or not (pair_known(snap.next1) and pair_known(snap.next2)):
+                return []
+            return me.catch_up(snap, turn, fits[0])
+        before = me.pair_by_turn.get(turn)
+        if turn == me.turn - 1 and before is not None and not self._fits(cells, before) and self._fits(cells, me.current_pair):
+            self._log(f"[{self._now:7.2f}s] 手番{me.turn} は数えすぎ。教わった手番{turn} に直す")
+            me.turn = turn
+            me.pair_by_turn[turn] = me.current_pair
+        return []
+
+    @staticmethod
+    def _fits(cells: Placement, pair: tuple[str, str]) -> bool:
+        """置いた手の色が、組ぷよの色か。"""
+        rest = list(pair)
+        for color in cells.values():
+            if color not in rest:
+                return False
+            rest.remove(color)
+        return True
+
+    def _hint(self, me: PlayerTracker) -> None:
+        """今の手番の置いた手を、追跡に渡す(13段目と、出現位置に置いたぷよを補うのに使われる)。"""
+        cells = self._placements.get(me.turn)
+        if cells is None or me.current_pair is None or (me.turn, cells) == self._hinted:
+            return
+        if not self._fits(cells, me.current_pair):
+            if self._refused != (me.turn, cells):  # 手番を直せば使えることがあるので、捨てない
+                self._refused = (me.turn, cells)
+                self._log(f"[{self._now:7.2f}s] 教わった手{me.turn} の色 {'・'.join(cells.values())} が、見えた組ぷよ {me.current_pair} と違うので使わない")
+            return
+        if self._hinted is None or self._hinted[0] != me.turn - 1 or self._known_from is None:
+            if self._hinted is None or self._hinted[0] != me.turn:
+                self._known_from = me.turn
+        self._hinted = (me.turn, cells)
+        self._used.add(me.turn)
+        me.set_placement_hint(me.current_pair, cells)
+
+    def _note_full_columns(self, me: PlayerTracker) -> None:
+        for c in range(COLS):
+            if me.settled[1][c] == EMPTY:
+                self._full_from.pop(c, None)
+            else:
+                self._full_from.setdefault(c, me.turn)
+        for turn in [n for n in self._placements if n < me.turn and self._last_placed >= me.turn]:
+            del self._placements[turn]
+
+    def _known_columns(self, me: PlayerTracker) -> frozenset[int]:
+        """13段目の中身が分かっている列: 12段目まで埋まる手から今の手まで、置いた手を全部教わっている。"""
+        if self._known_from is None or self._hinted is None or self._hinted[0] < me.turn:
+            return frozenset()
+        return frozenset(c for c in range(COLS) if self._known_from < self._full_from.get(c, me.turn))
+
+    def _tell(self, value: Fire | None) -> None:
+        if value is not None and not value[2] and self._sure is not None and value[1] == self._sure[1]:
+            value = (*self._sure, False)  # 点数が同じなら連鎖数も変えない(点数欄を読み逃した段があると、少なく数える)
+        if value != self._told:
+            self._told = value
+            self._news.append(value)
+            if value is not None and not value[2]:
+                self._self_fire_end = self._fire_clock() + FIRE_RESULT_HOLD_SEC  # 知らせてから、この秒数は出しておく
+
+    def tell(self) -> None:
+        """今の値から、知らせる値を決める。"""
+        fire = self._self_fire if self.playing else None
+        if fire is None:
+            self._tell(None)
+            return
+        if self._closed:
+            return
+        steps, score, firing = int(fire[0]), int(fire[1]), bool(fire[2])
+        counting = self._scores["self"].chain
+        shown_result = self._told is not None and not self._told[2]
+        if firing:
+            if self._sure is not None and not self._doubt and (steps, score) == (self._sure[0], self._sure[1] + ALL_CLEAR_SCORE):
+                return  # 最後の段と一緒に全消しの点が入った。外れではないので、確定するまで値を変えない
+            if self._is_sure(steps, score):
+                self._sure = (steps, score)
+                self._tell((steps, score, True))
+            elif self._has_evidence(steps, score):
+                self._tell((0, 0, True))
+            elif not shown_result:  # 前の連鎖の結果を出している間は、それを出しておく
+                self._tell(None)
+        elif counting is not None and not ((steps, score) == self._sure and score == counting.actual):
+            pass  # 終わったが、ゲームの点数で確定していない(長くて CHAIN_SCORE_SETTLE_SEC)。今の値のまま待つ
+        elif score >= MIN_STEP_SCORE or steps >= 2:
+            if not (shown_result and score == 0):  # 確定した点数を、点数の無い値で消さない
+                self._tell((steps, score, False))
+        elif not shown_result:
+            self._tell(None)
+
+    def _has_evidence(self, steps: int, score: int) -> bool:
+        """本物の連鎖か。試合の終わりに盤面が消えるのも、追跡には再現できない1連鎖に見える。"""
+        counted = self._scores["self"].chain
+        # 連鎖の点は1段目でも40点ある。それより少ないのは下キーの点
+        return score >= MIN_STEP_SCORE or steps >= 2 or (
+            counted is not None and (counted.steps > 0 or counted.actual >= MIN_STEP_SCORE))
+
+    def _refine_chain(self, who: str) -> None:
+        # 知らせた値がゲームの点数と合っている間は、逆算し直さない。落ちる途中の盤面で13段目を決め直し、正しい値を疑うことがある
+        # (2026-12-31: 正しい 12連鎖 73,280点を、2段目の途中で 85,040点に変えた)
+        exp, counted = self.trackers[who].chain_expected, self._scores[who].chain
+        if (self._sure is not None and not self._doubt and exp is not None and (exp.steps, exp.score) == self._sure
+                and totals_fit(exp.step_totals, counted.totals if counted is not None else [])):
+            return
+        super()._refine_chain(who)
+
+    def _is_sure(self, steps: int, score: int) -> bool:
+        """連鎖中の値を知らせてよいか。前に知らせた値が外れていたら、この連鎖ではもう知らせない。"""
+        if self._doubt:
+            return False
+        me = self.trackers["self"]
+        exp, counted = me.chain_expected, self._scores["self"].chain
+        whole = counted is not None and (counted.resumed or counted.replay is not None)  # 再現は、区切られた続きの分だけ
+        agreed = whole or (
+            exp is not None and exp.steps > 0 and (exp.steps, exp.score) == (steps, score)
+            and (counted is None or (not counted.live and totals_fit(exp.step_totals, counted.totals)))
+        )
+        if self._sure is not None:
+            # 追跡が再現を打ち切っただけ(exp が無い)なら、値はそのまま
+            if (steps, score) == self._sure and (agreed or exp is None):
+                return True
+            self._doubt = True
+            self._log(f"[{self._now:7.2f}s] 知らせた {self._sure[0]}連鎖 {self._sure[1]:,}点が外れていた。終わりまで連鎖中とだけ知らせる")
+            return False
+        return agreed and not whole and self._replay_settled(me)
+
+    def _replay_settled(self, me: PlayerTracker) -> bool:
+        """再現が、見えない13段目の推測によって変わらないか。"""
+        if me.chain_before is None or me.chain_expected is None:
+            return False
+        key = (id(me.chain_before), id(me.chain_expected), len(me.chain_seen))
+        if key != self._settled_key:
+            self._settled_key = key
+            replay = simulate_chain(me.chain_before)  # 途中の盤面から逆算した値は、発火直前の盤面とは合わない
+            self._settled = ((replay.steps, replay.score) == (me.chain_expected.steps, me.chain_expected.score)
+                             and hidden_row_settled(me.chain_before, me.chain_seen, self._known_columns(me)))
+        return self._settled
+
+    def read(self, t: float, frame_bgr: np.ndarray, player: PlayerCalibration, origin: tuple[int, int]) -> None:
+        """画面を1枚読んで、値を進める。"""
+        self._now = t
+        board = read_board(frame_bgr, player.geometry(), origin, banner_detector=self._detector)
+        snap = Snapshot(t=t, cells=board.cells, next1=read_next(frame_bgr, player.next_rects[0], origin),
+                        next2=read_next(frame_bgr, player.next_rects[1], origin),
+                        pending_garbage=board.pending_garbage, eyeless_cells=board.eyeless_cells)
+        if pair_known(snap.next1) and pair_known(snap.next2):
+            self._last_seen = t
+        elif t - self._last_seen > (LOST_IN_CHAIN_SEC if self.trackers["self"].chain_active else LOST_SEC):
+            self.end(t)
+            return
+        self._check_new_game(t, {"self": snap})
+        if board.banner_score >= ALL_CLEAR_BANNER_MIN_SCORE:
+            self._all_clear_from_banner(t, "self")
+        me = self.trackers["self"]
+        self._hint(me)
+        me.placement_taught = {me.turn, me.turn - 1} <= self._used
+        events = me.update(snap)
+        events = events + self._same_turn(me, snap)
+        me = self.trackers["self"]  # 新しい試合なら作り直している
+        for ev in events:
+            if ev.kind != "spawn_wait":
+                self._log(f"[{t:7.2f}s] {ev.kind:12s} {ev.detail}")
+            if ev.kind == "spawn":
+                self._score_spawned("self", me)
+            self._on_chain_event(t, "self", ev, me)
+        self._note_full_columns(me)
+        self._refine_chain("self")
+        self._update_score(t, frame_bgr, {"self": player}, origin)
+        self._drop_shown_fire("self", t)
+        self.tell()
+
+
+class ChainWatch(QtCore.QThread):
+    """window の画面を読み、sides の撃った連鎖を知らせる。start で始め、stop で止める(止めたら、もう始めない)。"""
+
+    changed = QtCore.Signal(str, object)  # サイド, (連鎖数, 点数, 連鎖中か) か None(撃った連鎖は無い)
+    failed = QtCore.Signal(str)  # 続けられなくなった理由
+
+    def __init__(self, window: GameWindow, sides: list[str], log_path: Path | None) -> None:
+        super().__init__()
+        if not sides or len(set(sides)) != len(sides) or not set(sides) <= set(SIDES):
+            raise ValueError(f"読むサイドが正しくありません: {sides}")
+        self._window = window
+        self._log_path = log_path
+        self._writer: LogWriter | None = None
+        reader = ScoreReader.load(config_dir() / SCORE_DIGITS_NAME)
+        self._reads_score = reader is not None
+        self._sides = {side: SideWatch(side, reader, self._log, i) for i, side in enumerate(sides)}
+        self._sent: dict[str, Fire | None] = dict.fromkeys(sides)
+        self._layout = layout_calibration(window)  # ウィンドウの大きさから計算した位置
+        self._calibration = self._layout  # 今使っている位置(左の盤面が self_player)
+        self._region = window.region()  # 画面から取る範囲。対局中は、読む盤面の周りだけにする
+        self._placed: deque[tuple[str, int, Placement]] = deque()  # placed で受け取り、まだ読むスレッドに渡していない手
+        self._seek_at = 0.0
+        self._stopping = threading.Event()
+        self._begun = False
+        self._holding = False
+
+    # ---- 始める・止める ----
+
+    def start(self, *args) -> None:  # noqa: ANN002
+        if self._begun or self._stopping.is_set():
+            return
+        self._begun = True
+        if self._log_path is not None:
+            self._writer = LogWriter(Path(self._log_path))
+        cv_threads.hold()
+        self._holding = True
+        super().start(*args)
+
+    def stop(self) -> None:
+        self._stopping.set()
+        if self._begun and QtCore.QThread.currentThread() is not self:
+            self.wait()
+        if self._writer is not None:
+            self._writer.stop()
+        if self._holding:
+            self._holding = False
+            cv_threads.release()
+
+    def placed(self, side: str, turn: int, cells: Sequence[Sequence]) -> None:
+        """side が turn 手番(試合の最初の組ぷよが 0)の組ぷよを置く所を教える。着地する前に呼ぶ。どのスレッドから呼んでもよい。
+
+        cells は置いた後のマス [(列, 段, 色), (列, 段, 色)]。列は左から 0〜5、段は下から 0〜12(12 が画面に見えない13段目)、
+        色は R・G・B・Y・P。14段目に出て消えるぷよは入れない。置く所を変えた時は、同じ手番でもう一度呼ぶ。"""
+        placement = read_placement(cells)
+        if side in self._sides:
+            self._placed.append((side, int(turn), placement))
+
+    def run(self) -> None:
+        try:
+            # 録画と同じ取り方(GPU から約2ms。使えなければ GDI)。GDI は 2560×1440 の対局中に 40〜57ms かかり、
+            # 読む間隔が 60〜77ms に延びて連鎖を読み違えた(2026-12-31)。画像を写す間も、ほかのスレッドを止めない
+            grabber = ScreenGrabber()
+            try:
+                self._loop(grabber)
+            finally:
+                grabber.close()
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"続けられなくなりました:\n{traceback.format_exc()}")
+            if not self._stopping.is_set():
+                self.failed.emit(f"連鎖の点数を読めなくなりました: {exc}")
+
+    def _loop(self, grabber: ScreenGrabber) -> None:
+        w = self._window
+        self._log(f"===== 連鎖の点数の読み取り {datetime.now().isoformat(timespec='seconds')} サイド={'・'.join(self._sides)} "
+                  f"ウィンドウ=({w.left}, {w.top}) {w.width}×{w.height} 点数表示を読む={self._reads_score} =====")
+        t0 = time.perf_counter()
+        stats, cpu_from, wall_from = TickStats(), time.thread_time(), t0
+        while not self._stopping.is_set():
+            started = time.perf_counter()
+            r = self._region
+            frame = grabber((r.left, r.top, r.width, r.height))
+            grabbed = time.perf_counter()
+            if self._stopping.is_set():
+                return
+            t = grabbed - t0
+            self._step(t, frame)
+            if not self._playing():
+                self._stopping.wait(SEEK_INTERVAL_SEC)
+                continue
+            elapsed = time.perf_counter() - started
+            report = stats.add(t, started, grabbed - started, elapsed)
+            if report:
+                cpu, wall = time.thread_time(), time.perf_counter()
+                self._log(f"[{t:7.2f}s] {report} / このスレッドの CPU {(cpu - cpu_from) / (wall - wall_from):.2f}コア"
+                          f" / 取り方 GPU {grabber.dxgi_grabs}回・GDI {grabber.mss_grabs}回")
+                cpu_from, wall_from = cpu, wall
+            if elapsed < TICK_INTERVAL_SEC:
+                time.sleep(TICK_INTERVAL_SEC - elapsed)
+
+    def _log(self, text: str) -> None:
+        if self._writer is not None:
+            self._writer.write(text)
+
+    # ---- 1枚の画面 ----
+
+    def _playing(self) -> bool:
+        return any(s.playing for s in self._sides.values())
+
+    def _player(self, side: str) -> PlayerCalibration:
+        return self._calibration.self_player if side == "1p" else self._calibration.enemy_player
+
+    def _step(self, t: float, frame_bgr: np.ndarray) -> None:
+        """画面を1枚(self._region の範囲)読み、値が変わったサイドを知らせる。"""
+        while self._placed:
+            side, turn, cells = self._placed.popleft()
+            self._sides[side].learn(turn, cells)
+        origin = (self._region.left, self._region.top)  # この1枚の範囲(下で次の範囲を変えることがある)
+        if t >= self._seek_at and any(not s.playing or (not s.placed and s.puyos() <= PLACE_MAX_PUYOS) for s in self._sides.values()):
+            self._seek_at = t + SEEK_INTERVAL_SEC
+            self._seek(t, frame_bgr)
+        was_playing = self._playing()
+        for side, watch in self._sides.items():
+            if watch.playing:
+                watch.read(t, frame_bgr, self._player(side), origin)
+        if any(s.lost_game for s in self._sides.values()):
+            # 片方が負けたら試合は終わり。もう片方が全消しを持っていても、次の試合の検出を長く待たせない
+            for watch in self._sides.values():
+                watch.lost_game = False
+                watch.trackers["self"].all_clear = False
+        if was_playing and not self._playing():
+            self._calibration, self._region = self._layout, self._window.region()
+        for side, watch in self._sides.items():
+            for value in watch.take_news() if watch.playing else [None]:
+                if value != self._sent[side]:
+                    self._sent[side] = value
+                    self._log(f"{side} [{t:7.2f}s] 知らせる: {value}")
+                    self.changed.emit(side, value)
+
+    def _seek(self, t: float, frame_bgr: np.ndarray) -> None:
+        """対局の盤面を探す。見つけたサイドは読み始め、対局の始めのうちは、見えた盤面の矩形に位置を合わせる。"""
+        origin = (self._region.left, self._region.top)
+        before, was_playing = self._calibration, self._playing()
+        fitted = fit_to_image(before, frame_bgr, self._region)
+        found = {"1p": (before.self_player, fitted.self_player), "2p": (before.enemy_player, fitted.enemy_player)}
+        players = {side: old for side, (old, _new) in found.items()}
+        for side, watch in self._sides.items():
+            old, new = found[side]
+            if not watch.playing:
+                # 対局前の「VS」の画面では、設定の青い帯を組ぷよと読むことがあるので、ネクスト枠だけでは決めない
+                visible = (all(pair_known(read_next(frame_bgr, rect, origin)) for rect in new.next_rects)
+                           and (new is not old or watch.score_visible(frame_bgr, new, origin)))
+                watch.seen = watch.seen + 1 if visible else 0
+                if watch.seen < SEEK_FRAMES:
+                    continue
+                watch.begin(t)
+            elif watch.placed:
+                continue
+            players[side] = new
+            if new is not old:
+                watch.placed = True
+                (x0, y0), _, (x1, y1), _ = new.board_quad
+                self._log(f"{side} [{t:7.2f}s] 盤面の位置を合わせた: x={x0:.0f} y={y0:.0f} 幅={x1 - x0:.0f} 高さ={y1 - y0:.0f}")
+        if not self._playing():
+            return
+        self._calibration = CalibrationResult(self_player=players["1p"], enemy_player=players["2p"])
+        if not was_playing:
+            # まだ始まっていないサイドも、同じ画像で見えた位置の周りを取っておく
+            self._region = self._board_region([new for side, (_old, new) in found.items() if side in self._sides])
+
+    def _board_region(self, players: list[PlayerCalibration]) -> CaptureRegion:
+        """players の盤面・ネクスト枠・点数欄を余白付きで含む範囲(ウィンドウの中だけ)。"""
+        w = self._window
+        boxes = [box for p in players for box in (p.geometry().bounding_box(), *p.next_rects, p.score_box())]
+        margin = round(max(p.board_quad[1][0] - p.board_quad[0][0] for p in players) * REGION_MARGIN)
+        left = max(w.left, min(b[0] for b in boxes) - margin)
+        top = max(w.top, min(b[1] for b in boxes) - margin)
+        right = min(w.left + w.width, max(b[0] + b[2] for b in boxes) + margin)
+        bottom = min(w.top + w.height, max(b[1] + b[3] for b in boxes) + margin)
+        return CaptureRegion(left=left, top=top, width=right - left, height=bottom - top)

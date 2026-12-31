@@ -9,6 +9,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -390,6 +391,39 @@ class TestRealVideo(unittest.TestCase):
         self.assertEqual(frame.shape, (180, 320, 3))
         # 2回の取得の間に画面が動くことがあるので、ほぼ同じかで見る(位置や色の並びが違えば大きく外れる)
         self.assertLess(float(np.abs(frame.astype(int) - shot.astype(int)).mean()), 8.0)
+
+    def test_dxgi_is_shared_in_the_process(self) -> None:
+        """1つのディスプレイに2つは作れないので、録画と連鎖の点数の読み取りが同時に使う時は、1つを分け合う。"""
+        from uedock.capture import dxgi_capture
+
+        rect, made, closed = (0, 0, 100, 100), [], []
+
+        class Output:
+            def __init__(self, _adapter, _output, r) -> None:  # noqa: ANN001
+                self.rect = r
+                made.append(r)
+
+            def grab(self, area):  # noqa: ANN001, ANN201
+                return area
+
+            def close(self) -> None:
+                closed.append(self.rect)
+
+        null = dxgi_capture.ctypes.c_void_p()
+        with mock.patch.object(dxgi_capture, "_Output", Output), \
+                mock.patch.object(dxgi_capture, "_outputs", lambda: [(null, null, rect)]):
+            a, b = dxgi_capture.DesktopDuplicationGrabber(), dxgi_capture.DesktopDuplicationGrabber()
+            a.grab((0, 0, 10, 10))
+            b.grab((5, 5, 10, 10))
+            a.close()
+            a.close()
+            self.assertEqual((made, closed), ([rect], []))
+            self.assertEqual(b.grab((1, 1, 5, 5)), (1, 1, 5, 5))
+            b.close()
+            self.assertEqual(closed, [rect])
+            a.grab((0, 0, 10, 10))
+            a.close()
+            self.assertEqual((len(made), len(closed)), (2, 2))
 
     def test_cv2_fallback_repeats_frames(self) -> None:
         from uedock.recording import RepeatingWriter

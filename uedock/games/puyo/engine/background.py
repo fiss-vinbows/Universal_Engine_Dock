@@ -17,6 +17,39 @@ import cv2
 import numpy as np
 
 
+class LogWriter:
+    """記録の行を別スレッドで書く(書き込みが遅くても、頼んだ側を待たせない)。書けない時は、記録だけをあきらめる。"""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._queue: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._run, name="LogWriter", daemon=True)
+        self._thread.start()
+
+    def write(self, text: str) -> None:
+        if not self._stopped:
+            self._queue.put(text)
+
+    def stop(self) -> None:
+        """頼まれた分を書き終えてから戻る。この後の write は書かない。"""
+        if not self._stopped:
+            self._stopped = True
+            self._queue.put(None)
+        self._thread.join()
+
+    def _run(self) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._path, "a", encoding="utf-8") as f:
+                while (text := self._queue.get()) is not None:
+                    f.write(text + "\n")
+                    if self._queue.empty():
+                        f.flush()
+        except OSError:
+            pass
+
+
 class ImageSaver:
     """画像の保存を別スレッドで行う。保存が追いつかない時は観測を待たせず捨てる(捨てた数を数える)。"""
 

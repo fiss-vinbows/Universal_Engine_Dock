@@ -138,6 +138,11 @@ def detect_calibration(
         image = grab(region)
     except Exception:  # 取得できなくても、計算した位置で動かせる
         return calibration
+    return fit_to_image(calibration, image, region, solo)
+
+
+def fit_to_image(calibration: CalibrationResult, image: np.ndarray, region: CaptureRegion, solo: bool = False) -> CalibrationResult:
+    """画像(画面の region の範囲)に見えた盤面の矩形で合わせ直す。見えなかった側は、calibration の物をそのまま返す。"""
     min_height = max(50, round(calibration.self_player.geometry().bounding_box()[3] * 0.6))
     quads = [
         tuple((x + region.left, y + region.top) for x, y in q)  # type: ignore[misc]

@@ -51,7 +51,8 @@ class ScreenCapture:
         started = time.perf_counter()
         shot = self._sct.grab(region.to_mss_dict())
         self.last_grab_ms = (time.perf_counter() - started) * 1000
-        bgra = np.frombuffer(shot.bgra, np.uint8).reshape(shot.height, shot.width, 4)
+        # shot.bgra は raw をもう一度写した物。写す間(1940×1316 で約3ms)は Python のほかのスレッドが止まるので、raw を直接読む
+        bgra = np.frombuffer(shot.raw, np.uint8).reshape(shot.height, shot.width, 4)
         return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
 
     def close(self) -> None:

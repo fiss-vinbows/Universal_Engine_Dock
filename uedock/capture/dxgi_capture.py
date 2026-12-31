@@ -1,4 +1,4 @@
-"""DXGI Desktop Duplication で画面の一部を取る(録画用)。
+"""DXGI Desktop Duplication で画面の一部を取る(録画と、連鎖の点数の読み取り用)。
 
 mss(GDI の BitBlt)は 2560×1440 を1回取るのに約46ミリ秒かかり、録画が1秒あたり約15枚で止まる。
 Desktop Duplication は GPU にある画面の絵を、必要な所だけ CPU 側へ写すので数ミリ秒で済む。
@@ -11,6 +11,7 @@ WDA_EXCLUDEFROMCAPTURE を付けたウィンドウ(支援モードの表示)は�
 from __future__ import annotations
 
 import ctypes
+import threading
 import time
 from ctypes import wintypes
 
@@ -302,10 +303,17 @@ def _outputs() -> list[tuple[ctypes.c_void_p, ctypes.c_void_p, tuple[int, int, i
     return found
 
 
+# 1つのディスプレイの Desktop Duplication は、1つのプロセスに1つしか作れない。録画と連鎖の点数の読み取り(chain_watch.py)が
+# 同時に使えるように、ディスプレイの範囲ごとに1つを分け合う。D3D11 の命令は1度に1つのスレッドからしか出せないので、順番に使う
+_lock = threading.Lock()
+_shared: dict[tuple[int, int, int, int], _Output] = {}
+_users: dict[tuple[int, int, int, int], int] = {}
+
+
 class DesktopDuplicationGrabber:
     """area を含むディスプレイの Desktop Duplication で取る。作れない・範囲が2つのディスプレイにまたがる時は OSError。
 
-    録るスレッドの中で作り、そのスレッドだけで使う。"""
+    録るスレッドの中で作り、そのスレッドだけで使う。別のスレッドが同時に自分の物を使ってもよい。"""
 
     def __init__(self) -> None:
         self._output: _Output | None = None
@@ -313,12 +321,16 @@ class DesktopDuplicationGrabber:
     def _output_for(self, area: tuple[int, int, int, int]) -> _Output:
         if self._output is not None and _contains(self._output.rect, area):
             return self._output
-        self.close()
+        self._leave()
         candidates = _outputs()
         try:
             for adapter, output, rect in candidates:
                 if _contains(rect, area):
-                    self._output = _Output(adapter, output, rect)
+                    if rect not in _shared:
+                        _shared[rect] = _Output(adapter, output, rect)
+                        _users[rect] = 0
+                    _users[rect] += 1
+                    self._output = _shared[rect]
                     return self._output
         finally:
             for adapter, output, _rect in candidates:
@@ -326,10 +338,20 @@ class DesktopDuplicationGrabber:
                 _release(adapter)
         raise OSError("録る範囲を含むディスプレイがありません(2つのディスプレイにまたがっている等)")
 
+    def _leave(self) -> None:
+        """使うのをやめる。最後の1人なら片付ける。"""
+        output, self._output = self._output, None
+        if output is None:
+            return
+        _users[output.rect] -= 1
+        if not _users[output.rect]:
+            del _users[output.rect], _shared[output.rect]
+            output.close()
+
     def grab(self, area: tuple[int, int, int, int]) -> np.ndarray:
-        return self._output_for(area).grab(area)
+        with _lock:
+            return self._output_for(area).grab(area)
 
     def close(self) -> None:
-        if self._output is not None:
-            self._output.close()
-            self._output = None
+        with _lock:
+            self._leave()

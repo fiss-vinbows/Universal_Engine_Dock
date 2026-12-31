@@ -9,6 +9,9 @@ from __future__ import annotations
 import ctypes
 import sys
 
+# 観測の間隔・処理時間をまとめてログに出す周期(秒)
+TICK_STATS_SECONDS = 60.0
+
 
 class _FileTime(ctypes.Structure):
     _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
@@ -60,3 +63,40 @@ def vision_text(fps: float) -> str:
 def perf_text(cpu: float | None, fps: float) -> str:
     """オーバーレイに出す1行"""
     return f"CPU {'--' if cpu is None else f'{cpu:.0f}'}% / 観測 {fps:.0f}fps"
+
+
+class TickStats:
+    """観測ループの診断: 観測の間隔・画面取得の待ち・1回の処理時間を TICK_STATS_SECONDS ごとにまとめてログに出す
+。"""
+
+    def __init__(self) -> None:
+        self.since: float | None = None
+        self.last_start: float | None = None
+        self.intervals: list[float] = []
+        self.grabs: list[float] = []
+        self.works: list[float] = []
+        self.cpu: list[float] = []  # その間の PC 全体の CPU 使用率(%、1秒ごと)
+
+    def add(self, t: float, tick_start: float, grab: float, elapsed: float) -> str:
+        if self.last_start is not None:
+            self.intervals.append(tick_start - self.last_start)
+        self.last_start = tick_start
+        self.grabs.append(grab)
+        self.works.append(elapsed)
+        if self.since is None:
+            self.since = t
+        if t - self.since < TICK_STATS_SECONDS or not self.intervals:
+            return ""
+
+        def ms(v: list[float]) -> str:
+            v = sorted(v)
+            return f"中央 {v[len(v) // 2] * 1000:.0f}ms・90% {v[len(v) * 9 // 10] * 1000:.0f}ms"
+
+        text = (f"観測の統計({len(self.works)}回): 間隔 {ms(self.intervals)} / 画面取得の待ち {ms(self.grabs)}"
+                f" / 1回の処理(取得込み) {ms(self.works)}")
+        if self.cpu:
+            cpu = sorted(self.cpu)
+            text += f" / CPU 中央 {cpu[len(cpu) // 2]:.0f}%・最大 {cpu[-1]:.0f}%"
+        self.__init__()
+        self.last_start = tick_start
+        return text

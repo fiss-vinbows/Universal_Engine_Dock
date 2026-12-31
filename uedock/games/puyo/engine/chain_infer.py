@@ -139,3 +139,22 @@ def resume_chain(seen: list[Board], totals: list[int]) -> ChainResult | None:
             )
             found[(result.steps, result.score)] = result
     return next(iter(found.values())) if len(found) == 1 else None
+
+
+def hidden_row_settled(before: Board, seen: list[Board], known: frozenset[int] = frozenset()) -> bool:
+    """発火直前の盤面 before からの連鎖が、13段目の中身によって変わらないか。
+    12段目まで埋まった列の上には、見えないぷよがあるかもしれない(before の13段目は推測)。その列が消えて落ちてくるまでは中身が
+    分からないので、落ちてきた後の盤面が seen(連鎖中に見えた盤面)に無い列が残っていれば False。落ちてこない列は結果に関わらない。
+    known は、置いた手を教わっていて13段目の中身が分かっている列。"""
+    board = drop(before)
+    heights = {c: sum(row[c] != EMPTY for row in board) for c in range(COLS) if board[1][c] != EMPTY}
+    unseen: set[int] = set(heights) - known
+    fell: set[int] = set()
+    k = 0
+    while unseen and (step := pop_step(board, k)) is not None:
+        board = step[0]
+        k += 1
+        fell |= {c for c in unseen if sum(row[c] != EMPTY for row in board) < heights[c]}
+        if fell & unseen and any(_same(board, s) for s in seen):
+            unseen -= fell
+    return not (fell & unseen)

@@ -12,7 +12,6 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-import cv2
 from PySide6 import QtCore, QtWidgets
 
 from ...capture.screen_capture import ScreenCapture
@@ -23,9 +22,10 @@ from ...plugin_api import FEATURE_DEBUG_LOG
 from ...ui.engine_nameplate import close_nameplates, show_engine_nameplates
 from ...ui.screen_map import screen_of_rect, to_logical_rect
 from ...process_cpu import CpuBreakdownStats, ProcessCpuMeter, ProcessGroup, window_pid
-from . import MIXED_OPPONENTS, side_options
+from . import MIXED_OPPONENTS, cv_threads, side_options
 from .capture.calibrate import CONFIG_PATH, SOLO_CONFIG_PATH, CalibrationResult, load_calibration
 from .capture.window_detect import client_rect, detect_calibration, title_bar_rect
+from .cv_threads import OPENCV_THREADS  # noqa: F401  試験がここから使う
 from .engine.ama_client import HAIPUYO_BRIDGE_ARGS, PEEK_BRIDGE_ARGS, AmaClient
 from .engine.book_client import BookClient
 from .engine.perf_meter import CpuMeter
@@ -73,11 +73,6 @@ def mixed_opponent(request: AssistRequest, side: str) -> str:
 
 # CPU 使用率の内訳: 測る間隔と、ログに出す間隔
 CPU_BREAKDOWN_MS = 1000
-# 支援モードの間の OpenCV のスレッド数。
-# 既定では全コア(24)を使うが、ぷよの画像は小さく、スレッドを起こして待ち合わせる手間の方が大きい。実機の画面(1314×805)で、
-# 1P・2P が同時に撮って読む1回の CPU は 35.7ms → 14.6ms に減り、かかる時間(約31ms)は変わらなかった。
-# OpenCV のスレッド数はプロセス全体の設定なので、支援モードを終えたら元の値に戻す
-OPENCV_THREADS = 1
 CPU_BREAKDOWN_LOG_SAMPLES = 60
 APP_CPU_LABEL = "Universal Engine Dock"
 GAME_CPU_LABEL = "ゲーム"
@@ -139,7 +134,7 @@ class PuyoAssistSession(QtCore.QObject):
         self._cpu_timer = QtCore.QTimer(self)
         self._cpu_timer.timeout.connect(self._sample_cpu)
         self._cpu_meter: ProcessCpuMeter | None = None
-        self._cv_threads_before: int | None = None  # 支援モードを始める前の OpenCV のスレッド数(終えたら戻す)
+        self._cv_threads_held = False  # OpenCV のスレッド数を減らしているか(cv_threads.py。終えたら戻す)
         self._pc_meter: CpuMeter | None = None
         self._cpu_minute: CpuBreakdownStats | None = None
         self._cpu_total: CpuBreakdownStats | None = None
@@ -189,9 +184,9 @@ class PuyoAssistSession(QtCore.QObject):
     def begin(self) -> None:
         base = self._resolve_calibration()
         # 位置が分からず始められない時(上で例外)は変えない
-        if self._cv_threads_before is None:
-            self._cv_threads_before = cv2.getNumThreads()
-            cv2.setNumThreads(OPENCV_THREADS)
+        if not self._cv_threads_held:
+            self._cv_threads_held = True
+            cv_threads.hold()
         if self.game_window is not None:
             self._window_watch.start(WINDOW_WATCH_MS)
         self.badge = ControlBadge(on_stop=self.stop, anchor=self._badge_anchor())
@@ -424,9 +419,9 @@ class PuyoAssistSession(QtCore.QObject):
         if self.badge is not None:
             self.badge.close()
             self.badge = None
-        if self._cv_threads_before is not None:  # ワーカーを止めてから戻す
-            cv2.setNumThreads(self._cv_threads_before)
-            self._cv_threads_before = None
+        if self._cv_threads_held:  # ワーカーを止めてから戻す
+            self._cv_threads_held = False
+            cv_threads.release()
 
 
 def start_assist(request: AssistRequest) -> PuyoAssistSession:
