@@ -45,7 +45,7 @@ from uedock.games.tetris.engine.openers import (
 )
 from uedock.games.tetris.education.pc_odds import best_odds_move
 from uedock.games.tetris.education import ren_stack
-from uedock.games.tetris.education.ren_search import find_ren_plan
+from uedock.games.tetris.education.ren_native import find_ren_plan
 from uedock.games.tetris.education.pc_process import PcSearchProcess
 from uedock.games.tetris.education.pc_search import TIMEOUT, PCStep, find_perfect_clear, has_tetris
 from uedock.games.tetris.education.reading import UNKNOWN, LineReplay, LineStep, PlannedMove, Reading, build_reading

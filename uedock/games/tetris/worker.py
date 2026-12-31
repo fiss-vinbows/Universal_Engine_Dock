@@ -2550,7 +2550,7 @@ def ren_panel_text(board: BoardState, current: str | None, hold: str | None, nex
     REN探索(src/education/ren_search.py。出現位置からSRSで届く置き方だけ・毎手ラインが消える手順をたどる)を使う。
     1回目の消去は0REN なので、続けて消せる回数-1 が REN 数。
     """
-    from uedock.games.tetris.education.ren_search import find_ren_plan
+    from uedock.games.tetris.education.ren_native import find_ren_plan
     from uedock.games.tetris.education.rules import HIDDEN_ROWS
 
     pieces = set("IOTSZJL")

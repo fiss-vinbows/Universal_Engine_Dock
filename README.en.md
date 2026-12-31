@@ -170,7 +170,7 @@ The following data is not in the repository. The other features work without it.
 - `uedock/virtual_controller.py`, `uedock/key_relay.py` — virtual controller and keyboard relay (UI in `plugins/virtual_controller/`; spec in [docs/VIRTUAL_CONTROLLER_SPEC.md](docs/VIRTUAL_CONTROLLER_SPEC.md), Japanese)
 - `uedock/ui/` — main window
 - `tests/` — tests. `venv\Scripts\python -m unittest discover -s tests -t .`
-- `native/pc-search/` — perfect clear finder written in Rust (used by the Tetris simulator and assist mode)
+- `native/pc-search/` — perfect clear and REN (combo) finder written in Rust (used by the Tetris simulator and assist mode)
 - `tools/build_exe.py` — builds the release (usage at the top of the file)
 
 Code comments are in Japanese.

@@ -1,9 +1,12 @@
-//! パーフェクトクリア(パフェ)の探索。標準入力の1行を1つの依頼として読み、答えを1行ずつ返す。
+//! パーフェクトクリア(パフェ)と、REN を続ける手順の探索。標準入力の1行を1つの依頼として読み、答えを1行ずつ返す。
 //!
-//! 呼び出す側は uedock/games/tetris/education/pc_native.py。
+//! 呼び出す側は uedock/games/tetris/education/ の pc_native.py(パフェ)と ren_native.py(REN)。
 //!
 //! 依頼: `pc 上限(ms) HOLDできるか(0/1) HOLD ミノの並び 盤面`(HOLD・並び・盤面は、空なら `-`)
 //! 答え: `none`(パフェなし)・`timeout`(時間切れ)・手順。手順は1手ごとに `ミノ` `HOLDを使うか(0/1)` `:` `4マス` を `;` でつなぐ
+//!
+//! 依頼: `ren HOLDできるか(0/1) HOLD ミノの並び 盤面`(中央4列で、毎手ラインを消して続ける手順)
+//! 答え: `none`(1手も続かない)か手順(形は pc と同じ)
 //!
 //! 依頼: `reach ミノ 盤面`(届く置き場所の一覧。試験で使う)
 //! 答え: 4マスを `;` でつないだ物
@@ -12,6 +15,7 @@
 
 mod board;
 mod pieces;
+mod ren;
 mod search;
 
 use std::io::{BufRead, Write};
@@ -19,7 +23,7 @@ use std::time::Duration;
 
 use board::{Board, COLS, Cells, ROWS, cells_of};
 use pieces::PIECES;
-use search::{Outcome, Request, find};
+use search::{Outcome, Request, Step, find};
 
 fn pieces(text: &str) -> Option<Vec<u8>> {
     if text == "-" {
@@ -43,32 +47,42 @@ fn cells_text(cells: Cells) -> String {
     cells_of(cells).map(|(r, c)| (r * COLS + c).to_string()).join(",")
 }
 
+fn steps_text(steps: &[Step]) -> String {
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|s| format!("{}{}:{}", PIECES[s.piece as usize] as char, s.use_hold as u8, cells_text(s.cells)))
+        .collect();
+    steps.join(";")
+}
+
+fn hold(text: &str) -> Option<Option<u8>> {
+    match pieces(text)?[..] {
+        [] => Some(None),
+        [p] => Some(Some(p)),
+        _ => None,
+    }
+}
+
 fn answer(line: &str) -> Option<String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match words[..] {
-        ["pc", limit, can_hold, hold, sequence, cells] => {
+        ["pc", limit, can_hold, held, sequence, cells] => {
             let request = Request {
                 board: board(cells)?,
                 sequence: pieces(sequence)?,
-                hold: match pieces(hold)?[..] {
-                    [] => None,
-                    [p] => Some(p),
-                    _ => return None,
-                },
+                hold: hold(held)?,
                 can_hold: can_hold == "1",
                 time_limit: Duration::from_millis(limit.parse().ok()?),
             };
             Some(match find(&request) {
                 Outcome::Timeout => "timeout".to_owned(),
                 Outcome::None => "none".to_owned(),
-                Outcome::Found(steps) => {
-                    let steps: Vec<String> = steps
-                        .iter()
-                        .map(|s| format!("{}{}:{}", PIECES[s.piece as usize] as char, s.use_hold as u8, cells_text(s.cells)))
-                        .collect();
-                    steps.join(";")
-                }
+                Outcome::Found(steps) => steps_text(&steps),
             })
+        }
+        ["ren", can_hold, held, sequence, cells] => {
+            let steps = ren::find(&board(cells)?, &pieces(sequence)?, hold(held)?, can_hold == "1");
+            Some(if steps.is_empty() { "none".to_owned() } else { steps_text(&steps) })
         }
         ["reach", p, cells] => {
             let mut out = Vec::new();

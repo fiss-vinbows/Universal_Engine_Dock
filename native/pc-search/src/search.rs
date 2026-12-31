@@ -10,6 +10,7 @@ use crate::pieces::I;
 
 const UNKNOWN: u8 = 7; // 見えている範囲の次に来るミノ(種類は分からない)
 
+#[derive(Clone, Copy)]
 pub struct Step {
     pub piece: u8,
     pub cells: Cells,
