@@ -1970,5 +1970,58 @@ class ChainScoreTest(unittest.TestCase):
         self.assertNotIn("(再現)", end.detail)
 
 
+class TaughtFlashTest(unittest.TestCase):
+    """教わった手がある時の、点滅から復元する発火直前の盤面。盤面はどれも 2027-01-01 の実機の物。"""
+
+    def fire(self, before: list[str], hand: dict, pair: tuple, seen: list[list[str]], taught: bool = True) -> PlayerTracker:
+        """before(下の段から)に hand を置いた後、seen の順に盤面を読む。"""
+        f = Feeder()
+        f.begin(grid(before), pair, (B, P), (Y, B))
+        tr = f.tracker
+        tr.set_placement_hint(pair, hand)
+        tr.placement_taught = True
+        tr.taught_hidden = {c: color for (r, c), color in hand.items() if r == 0}
+        if taught:
+            board = grid(before)
+            for (r, c), color in hand.items():
+                board[r][c] = color
+            tr.taught_board = board
+        for rows in seen:
+            f.feed(grid(rows), (B, P), (Y, B))
+        self.assertIn("chain_start", f.kinds())
+        return tr
+
+    LOW = ["BB.YYY", "...RRR", "...PPB", "...BRR", "...YPR", "...RYP", "...BYP", "...BRP", "...YYR", "...Y.."]
+    LOW_HAND = {(12, 2): R, (11, 2): R}
+
+    def low(self, falling: list[str], after: list[str]) -> PlayerTracker:
+        return self.fire(self.LOW, self.LOW_HAND, (R, R), [falling, after])
+
+    def test_a_trail_of_the_falling_pair_is_not_counted(self) -> None:
+        """落ちる途中の赤の残像と、降っていないおじゃまを、発火直前の盤面に入れない(1連鎖 100点を 180点と出した)。"""
+        rest = self.LOW[3:8]
+        falling = ["BBRYYY", "..RRRR", "..RPPB", *rest, "...##R", "...##.", "...##."]
+        tr = self.low(falling, ["BBRYYY", "..RRRR", "...PPB", *rest, ".....R"])
+        self.assertEqual((tr.chain_expected.steps, tr.chain_expected.score), (1, 100))
+
+    def test_garbage_next_to_the_group_is_kept(self) -> None:
+        """消える組の隣のおじゃまは、本当に消えたのかもしれないので、演出とみなさない。離れたおじゃまは演出とみなす。"""
+        tr = PlayerTracker()
+        taught = grid(["BBRYYY", "..RRRR", *self.LOW[2:]])
+        board = grid(["BBRYYY", "..RRRR", "..#PPB", *self.LOW[3:9], "#..Y.."])
+        seen = tr._without_effects(board, grid(["BB.YYY"]), taught)
+        self.assertEqual((seen[10][2], seen[3][0]), (GB, E))
+
+    HIGH = ["BBBRRR", "YYRBPP", "BBRBRY", "RYRYRP", "RYPYYP", "RBPRBR", "PPYRBR", "RPRBRB", "BYYPPB", "BPYRRB", "YYBPBP", "RB.BBR", "BY..PR"]
+
+    def test_the_mate_of_a_hidden_puyo_is_in_the_spawn_cell(self) -> None:
+        """13段目の青だけを教わった。もう1個は読めない出現位置に入り、6個消えた(0連鎖と再現し、180点を出せなかった)。"""
+        # 演出で、1列目の一番上がおじゃまに読め、消えた6個のうち2列目の青がまだ見えている
+        visible = [*self.HIGH[:11], "#B.BBR"]
+        popped = [*self.HIGH[:10], "YYBP.P", ".B...R"]
+        tr = self.fire(self.HIGH, {(0, 3): B}, (B, B), [visible, popped])
+        self.assertEqual((tr.chain_expected.steps, tr.chain_expected.score), (1, 180))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -697,10 +697,14 @@ class PlayerTracker:
                 self.all_clear = False
                 # 読めないマス(13段目・出現位置)のぷよを補う
                 self.chain_before = self._correct_by_taught(
-                    self._correct_by_placement(self._restore_invisible(self._with_expected_hidden(board))))
+                    self._correct_by_placement(self._restore_invisible(self._with_expected_hidden(board))), settled)
+                self.chain_expected = simulate_chain(self.chain_before)
+                if self.chain_expected.steps == 0:
+                    with_mate = self._with_mate_at_spawn(board, settled)
+                    if with_mate is not None:
+                        self.chain_before, self.chain_expected = with_mate, simulate_chain(with_mate)
                 self.chain_before_source = "flash_frame"
                 self.chain_observed = None
-                self.chain_expected = simulate_chain(self.chain_before)
                 self._chain_last_change_t = snap.t
                 self._trigger_candidate = None
                 self._settled_count = n  # 段の減少はこの盤面を基準に数える
@@ -774,15 +778,61 @@ class PlayerTracker:
             return board
         return placed
 
-    def _correct_by_taught(self, board: list[list[str]]) -> list[list[str]]:
+    def _with_mate_at_spawn(self, board: list[list[str]], settled: list[list[str]]) -> list[list[str]] | None:
+        """消えるのを見たのに何も消えない盤面しか作れない時の、発火直前の盤面。13段目の1個だけを教わった手の相方が、
+        読めない出現位置(3列目12段目)に入ったとして、消えたマスを説明できればそれを返す。
+        2027-01-01: 青・青の片方が出現位置に入って6個消えたのに、0連鎖と再現し、1連鎖 180点を約0.7秒出せなかった。"""
+        hint = self._placement_hint
+        if self.settling or hint is None or hint is self._noted_hint or hint[0] != self.current_pair or len(hint[1]) != 1:
+            return None
+        ((r, c), color), = hint[1].items()
+        row, col = SPAWN_CELLS[1]
+        out = [line[:] for line in self.settled]
+        if r != 0 or out[r][c] != EMPTY or out[row][col] != EMPTY:
+            return None
+        out[r][c] = color
+        out[row][col] = hint[0][1] if color == hint[0][0] else hint[0][0]
+        if settle_cells(out) != out or simulate_chain(out).steps == 0:
+            return None
+        groups = poppable_cells(out)
+        for r in range(1, ROWS):
+            for c in range(COLS):
+                if board[r][c] in GAME_COLORS and settled[r][c] == EMPTY and not any((r2, c) in groups for r2 in range(r, ROWS)):
+                    return None
+        return out
+
+    def _without_effects(self, board: list[list[str]], settled: list[list[str]], taught: list[list[str]]) -> list[list[str]]:
+        """点滅の直前の盤面から、教わった盤面に無く、点滅の後(settled)にも無い物のうち、演出と分かる物を除いた写し。
+        - おじゃま: 消える組の隣でなければ、消えるはずがない
+        - 今の組ぷよの色: 教わった所に2個とも見えていれば、同じ列の余りは落ちてくる途中の残像
+        2027-01-01: 落ちる途中の赤を1個多く数え、1連鎖 100点を 180点と知らせた。"""
+        hint = self._placement_hint
+        hand = hint[1] if hint is not None and hint[0] == self.current_pair else {}
+        landed = len(hand) == 2 and all(board[r][c] == color for (r, c), color in hand.items())
+        groups = poppable_cells(taught)
+        out = [row[:] for row in board]
+        for r in range(1, ROWS):
+            for c in range(COLS):
+                if board[r][c] == EMPTY or taught[r][c] != EMPTY or settled[r][c] != EMPTY:
+                    continue
+                if board[r][c] == GARBAGE:
+                    effect = not any(near in groups for near in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)))
+                else:
+                    effect = landed and any(c == c2 and board[r][c] == color for (_r2, c2), color in hand.items())
+                if effect:
+                    out[r][c] = EMPTY
+        return out
+
+    def _correct_by_taught(self, board: list[list[str]], settled: list[list[str]]) -> list[list[str]]:
         """点滅の直前の盤面を、教わった手で作った盤面(taught_board)に直す。教わっていなければ、そのまま返す。
         見えたぷよの所に、作った盤面でも必ずぷよがあり、違う列が FLASH_MAX_MISREAD までの時だけ直す(おじゃまが降った後や、
         教わった所と違う所に置いた時は、余るマスができるので直さない)。
         2026-12-31: 演出で2個欠けた盤面から、4連鎖 3,080点を 10連鎖 44,720点と再現した。"""
         taught = self.taught_board
         if taught is not None and poppable_cells(taught):
-            if all(taught[r][c] != EMPTY for r in range(1, ROWS) for c in range(COLS) if board[r][c] != EMPTY):
-                if sum(any(taught[r][c] != board[r][c] for r in range(1, ROWS)) for c in range(COLS)) <= FLASH_MAX_MISREAD:
+            seen = self._without_effects(board, settled, taught)
+            if all(taught[r][c] != EMPTY for r in range(1, ROWS) for c in range(COLS) if seen[r][c] != EMPTY):
+                if sum(any(taught[r][c] != seen[r][c] for r in range(1, ROWS)) for c in range(COLS)) <= FLASH_MAX_MISREAD:
                     return [row[:] for row in taught]
         missing = [c for c, color in self.taught_hidden.items() if board[0][c] not in (color, GARBAGE) and board[1][c] != EMPTY]
         if missing:

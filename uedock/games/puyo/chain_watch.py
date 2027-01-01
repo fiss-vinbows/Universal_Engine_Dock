@@ -442,6 +442,13 @@ class SideWatch(ChainFireMeter):
             return
         if len(landed) != len(cells) or any(r == 0 for r, _c in landed):
             return
+        if len(landed) == 1 and me.current_pair is not None and self._fits(cells, me.current_pair):
+            # もう1個は14段目で消えると教わった。低い所に着地したなら、消えずにその上に残る(2027-01-01: 赤の上の黄を
+            # 落として、12連鎖 67,070点を 13連鎖 83,160点と知らせた)。隣の13段目が埋まっていれば、隣の上だったかもしれない
+            ((r, c), color), = landed.items()
+            if all(board[0][near] == EMPTY for board in boards for near in (c - 1, c + 1) if 0 <= near < COLS):
+                first, second = me.current_pair
+                landed[r - 1, c] = second if color == first else first
         self._placements[me.turn] = landed
         self._log(f"[{self._now:7.2f}s] 教わった手{me.turn} は下が空いているので、着地する段に直す: "
                   + "、".join(f"{ROWS - r}段目{c + 1}列目 {BOARD_LETTERS.get(x, '?')}" for (r, c), x in landed.items()))

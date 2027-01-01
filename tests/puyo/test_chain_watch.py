@@ -573,6 +573,30 @@ class PlacedTest(unittest.TestCase):
         told = self.play(range(len(moves)), moves=moves, expected=(2, 360), taught_as=high)
         self.assertEqual(told, [(2, 360, True), (2, 360, False)])
 
+    def lowered(self, board: list[str], cells: list, pair: tuple) -> dict:
+        """board で、手番45 の cells を教わった時の、直した後の置き場所。"""
+        letters = {v: k for k, v in chain_watch.BOARD_LETTERS.items()}
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        w.begin(0.0)
+        me = w.trackers["self"]
+        me.turn, me.settling, me.current_pair = 45, False, pair
+        me.settled = [[letters[c] for c in row] for row in board]
+        w._model = None
+        w.learn(45, chain_watch.read_placement(cells))
+        w._lower_floating(me)
+        return w._placements[45]
+
+    # 2027-01-01 の実機。赤は 11段目に着地し、黄はその上に残った(12連鎖 67,070点を 13連鎖 83,160点と知らせた)
+    GAP = ["......", ".R...B", "BYB.RY", "GRBRGY", "BGYRRG", "YGBYYG", "RBBYRG", "RGRRBB", "GGBGRB", "RRRGBY", "YYGYGG", "YBBGYY", "BGGRBB"]
+
+    def test_a_puyo_taught_to_vanish_stays_when_the_hand_is_lowered(self) -> None:
+        self.assertEqual(self.lowered(self.GAP, [(3, 12, "R")], ("yellow", "red")), {(2, 3): "red", (1, 3): "yellow"})
+
+    def test_the_other_puyo_is_not_guessed_beside_a_full_column(self) -> None:
+        """隣の13段目が埋まっていれば、もう1個は隣の上で消えたのかもしれない。"""
+        board = ["..B...", ".RB..B", *self.GAP[2:]]
+        self.assertEqual(self.lowered(board, [(3, 12, "R")], ("yellow", "red")), {(2, 3): "red"})
+
     # 1列目の13段目に緑を置いたと教わったが、2列目で止まっていた(2026-12-31: 正しくは 12連鎖 74,540点)
     STOPPED = "G#.### YBB#Y# YYYYPY PP#BPB YBBYYB PPBPYG PBPGGB YGGYGP YBPGPP YGGPBY PGBPYB PPBPYB GGBGGB"
     # 6列目の13段目に黄を置いたと教わり、そのとおりだった(2027-01-01: 16連鎖 127,260点を22秒間隠した)

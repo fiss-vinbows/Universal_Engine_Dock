@@ -233,8 +233,14 @@ impl State {
         if let Some((board, n)) = found {
             self.begin_chain(snap.t);
             let before = self.correct_by_placement(&self.restore_invisible(&self.with_expected_hidden(&board)));
-            let before = self.correct_by_taught(&before);
-            let replay = Replay::from(simulate(&before, 0));
+            let mut before = self.correct_by_taught(&before, settled);
+            let mut replay = Replay::from(simulate(&before, 0));
+            if replay.steps == 0 {
+                if let Some(with_mate) = self.with_mate_at_spawn(&board, settled) {
+                    before = with_mate;
+                    replay = Replay::from(simulate(&before, 0));
+                }
+            }
             self.chain_before.set(before);
             self.chain_before_source.write("flash_frame");
             self.chain_observed.clear();
@@ -305,10 +311,50 @@ impl State {
         if (lost > 0 && extra > 0) || misread > FLASH_MAX_MISREAD { *board } else { placed }
     }
 
-    fn correct_by_taught(&self, board: &Board) -> Board {
+    /// 13段目の1個だけを教わった手の相方が、読めない出現位置に入ったとした、発火直前の盤面
+    fn with_mate_at_spawn(&self, board: &Board, settled: &Board) -> Option<Board> {
+        let hint = self.fresh_hint().filter(|_| !self.settling)?;
+        let &[cell] = hint.cells.all() else { return None };
+        let mut out = self.settled;
+        if cell.row != 0 || out[index(&cell)] != EMPTY || out[SPAWN] != EMPTY {
+            return None;
+        }
+        out[index(&cell)] = cell.color;
+        out[SPAWN] = if cell.color == hint.pair[0] { hint.pair[1] } else { hint.pair[0] };
+        if settle(&out) != out || simulate(&out, 0).steps == 0 {
+            return None;
+        }
+        let groups = poppable(&out);
+        let explained = |i: usize| (i..CELLS).step_by(COLS).any(|b| groups[b]);
+        (COLS..CELLS).all(|i| !is_color(board[i]) || settled[i] != EMPTY || explained(i)).then_some(out)
+    }
+
+    /// 点滅の直前の盤面から、演出と分かる物(消えるはずのないおじゃま・落ちてくる途中の残像)を除いた写し
+    fn without_effects(&self, board: &Board, settled: &Board, taught: &Board) -> Board {
+        let hint = self.placement_hint.copied().filter(|h| self.current_pair.is(&h.pair));
+        let hand = hint.as_ref().map_or(&[][..], |h| h.cells.all());
+        let landed = hand.len() == 2 && hand.iter().all(|c| board[index(c)] == c.color);
+        let groups = poppable(taught);
+        let mut out = *board;
+        for i in (COLS..CELLS).filter(|&i| board[i] != EMPTY && taught[i] == EMPTY && settled[i] == EMPTY) {
+            let c = i % COLS;
+            let effect = if board[i] == GARBAGE {
+                !(groups[i - COLS] || (i + COLS < CELLS && groups[i + COLS]) || (c > 0 && groups[i - 1]) || (c + 1 < COLS && groups[i + 1]))
+            } else {
+                landed && hand.iter().any(|h| h.col as usize == c && h.color == board[i])
+            };
+            if effect {
+                out[i] = EMPTY;
+            }
+        }
+        out
+    }
+
+    fn correct_by_taught(&self, board: &Board, settled: &Board) -> Board {
         if let Some(taught) = self.taught_board.get().filter(has_poppable) {
-            let covers = (COLS..CELLS).all(|i| board[i] == EMPTY || taught[i] != EMPTY);
-            let differs = |c: &usize| (1..ROWS).any(|r| taught[at(r, *c)] != board[at(r, *c)]);
+            let seen = self.without_effects(board, settled, &taught);
+            let covers = (COLS..CELLS).all(|i| seen[i] == EMPTY || taught[i] != EMPTY);
+            let differs = |c: &usize| (1..ROWS).any(|r| taught[at(r, *c)] != seen[at(r, *c)]);
             if covers && (0..COLS).filter(differs).count() <= FLASH_MAX_MISREAD {
                 return taught;
             }
