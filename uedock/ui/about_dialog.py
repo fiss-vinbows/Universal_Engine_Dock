@@ -53,7 +53,7 @@ class AboutDialog(QtWidgets.QDialog):
         self.github_btn.clicked.connect(lambda: self._open(GITHUB_URL))
         row.addWidget(self.github_btn)
         self.releases_btn = QtWidgets.QPushButton("新しい版を確かめる")
-        self.releases_btn.setToolTip("GitHub のリリースのページをブラウザで開きます")
+        self.releases_btn.setToolTip("GitHub の最新の版のページをブラウザで開きます")
         self.releases_btn.clicked.connect(lambda: self._open(RELEASES_URL))
         row.addWidget(self.releases_btn)
         row.addStretch(1)

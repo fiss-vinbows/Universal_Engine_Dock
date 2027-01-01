@@ -106,7 +106,8 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertIn(VERSION, window.update_btn.toolTip())
         with patch.object(main_window.QtGui.QDesktopServices, "openUrl") as opened:
             window.update_btn.click()
-        self.assertEqual(opened.call_args.args[0].toString(), RELEASES_URL + "/latest")
+        self.assertEqual(opened.call_args.args[0].toString(), RELEASES_URL)
+        self.assertTrue(RELEASES_URL.endswith("/releases/latest"))
         # 「バージョン情報」でオフにすると、出ている知らせも消える
         with patch.object(about_dialog.AboutDialog, "exec", lambda dialog: dialog.update_switch.setChecked(False)):
             window.about_btn.click()

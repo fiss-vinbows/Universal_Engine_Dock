@@ -411,7 +411,7 @@ class MainWindow(QtWidgets.QWidget):
         bottom.addLayout(row, 1)
         # 新しい版の知らせ。見つかった時だけ出す
         self.update_btn = QtWidgets.QPushButton()
-        self.update_btn.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL + "/latest")))
+        self.update_btn.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL)))
         self.update_btn.hide()
         bottom.addWidget(self.update_btn)
         self.update_checker = UpdateChecker(self)

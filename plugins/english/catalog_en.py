@@ -63,7 +63,7 @@ ENTRIES: dict[str, str] = {
     '全自動プラグインの配布ページ: <a href="{}">{}</a>': 'Full-auto plugin download page (in Japanese): <a href="{}">{}</a>',
     'GitHub を開く': 'Open GitHub',
     '新しい版を確かめる': 'Check for new versions',
-    'GitHub のリリースのページをブラウザで開きます': 'Opens the GitHub releases page in your browser',
+    'GitHub の最新の版のページをブラウザで開きます': 'Opens the latest GitHub release in your browser',
     '起動した時に、新しい版があるかを調べる': 'Check for a new version at startup',
     '1日に1回まで、GitHub に最新の版の番号を問い合わせます。新しい版があればメイン画面に出します。\nダウンロードや入れ替えはしません。切り替えは次に起動した時から効きます': 'Asks GitHub for the latest version number, at most once a day. If there is a new version, the main window says so.\nNothing is downloaded or replaced. The change takes effect the next time you start the app',
     '新しい版 v{} があります': 'Version {} is available',
