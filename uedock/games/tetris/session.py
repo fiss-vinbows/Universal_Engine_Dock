@@ -17,7 +17,7 @@ from PySide6 import QtCore, QtWidgets
 
 from uedock.game_mode import LAYOUT_VERSUS, AssistRequest, SideSetup
 from uedock.games.tetris import assist_view
-from uedock.games.tetris.assist_view import load_assist_view, worker_options
+from uedock.games.tetris.assist_view import engine_opening, load_assist_view, worker_options
 from uedock.games.tetris.capture.calibrate import CONFIG_PATH, CalibrationResult, load_calibration
 from uedock.games.tetris.capture.window_detect import client_rect, layout_calibration
 from uedock.games.tetris.engine.cold_clear_client import ColdClearClient
@@ -98,7 +98,11 @@ class TetrisAssistSession(QtCore.QObject):
                 options: dict = {}
                 for ext in request.extensions:
                     options.update(ext.client_options(GAME_ID, setup.side))
-                self.clients[setup.side] = self._make_client(setup, options.get("opening"))
+                opening = options.get("opening")
+                # 拡張も登録の起動引数も決めていなければ、このサイドの設定(C4W を使うか)に従う
+                if opening is None and "--opening" not in setup.engine.args:
+                    opening = engine_opening(load_assist_view(side_view_path(setup.side)))
+                self.clients[setup.side] = self._make_client(setup, opening)
         except (FileNotFoundError, RuntimeError, TimeoutError, OSError) as exc:
             # TimeoutError は、起動直後の応答待ちで思考エンジンから返事が無かった時(pythonw でパイプが働かない等)
             self._close_clients()

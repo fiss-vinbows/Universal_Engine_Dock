@@ -84,6 +84,24 @@ class TestAssistViewSettings(unittest.TestCase):
         self.assertTrue(dialog.switches["継続パフェ"].isEnabled(), "継続パフェはテンプレと別に切り替えられる")
         self.assertFalse(dialog.pc_odds_first_switch.isEnabled(), "テンプレが無ければ優先を選ぶ意味が無い")
 
+    def test_c4w_switch_saves_and_is_used_by_default(self) -> None:
+        self.assertIsNone(assist_view.engine_opening(assist_view.load_assist_view()), "最初は今までどおり何も渡さない")
+        panel = assist_view.AssistSettingsPanel()
+        self.assertTrue(panel.c4w_switch.isChecked())
+        panel.c4w_switch.setChecked(False)
+        self.assertEqual(assist_view.engine_opening(assist_view.load_assist_view()), "ban_c4w")
+        self.assertFalse(assist_view.AssistSettingsPanel().c4w_switch.isChecked(), "次回も同じ状態で開く")
+
+    def test_c4w_switch_is_only_for_kasugai(self) -> None:
+        engines = {"自分で付けた名前": (Path("x/tetrisai-bot.exe"), None), "Cold Clear 2": (Path("x/cold-clear-2.exe"), None)}
+        panel = assist_view.AssistSettingsScroll()
+        switch = panel.widget().c4w_switch
+        with patch("uedock.games.tetris.engine.registry.available_engines", return_value=engines):
+            for name, expect in (("Cold Clear 2", False), ("自分で付けた名前", True), ("無いエンジン", False)):
+                panel.set_engine(name)
+                self.assertEqual(switch.isEnabled(), expect, name)
+        self.assertTrue(assist_view.load_assist_view()["c4w"], "操作できなくしただけで、設定は変えない")
+
     def test_pc_odds_first_switch_saves(self) -> None:
         panel = assist_view.AssistSettingsPanel()
         panel.pc_odds_first_switch.setChecked(True)

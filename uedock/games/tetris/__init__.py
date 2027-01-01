@@ -22,17 +22,10 @@ def _start_assist(request: AssistRequest):  # noqa: ANN202
 
 def _side_panel(side: str, parent):  # noqa: ANN001, ANN202
     """支援の設定(テンプレ・DPC・TDTD・継続パフェ等)。切り替えるたびにサイドごとのファイルへ保存される。"""
-    from PySide6 import QtWidgets
-
-    from uedock.games.tetris.assist_view import AssistSettingsPanel
+    from uedock.games.tetris.assist_view import AssistSettingsScroll
     from uedock.games.tetris.session import side_view_path
 
-    # 縦に長いのでスクロールできるようにする
-    scroll = QtWidgets.QScrollArea(parent)
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-    scroll.setWidget(AssistSettingsPanel(path=side_view_path(side)))
-    return scroll
+    return AssistSettingsScroll(parent, path=side_view_path(side))  # 縦に長いのでスクロールできるようにする
 
 
 def _calibrate(layout: str, parent) -> None:  # noqa: ANN001, ARG001

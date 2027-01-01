@@ -184,6 +184,11 @@ NOT_TBP_HINT = ("\n\nTBP 互換(標準入出力で盤面を受け取り手を返
                 "独立して動くプログラム(自分の画面を持ち、ゲームを直接操作するもの)は登録できません。")
 
 
+def takes_opening(exe: Path) -> bool:
+    """「目指すもの」の指定(--opening)を受け付けるエンジンか。受け付けるのは KasugAI だけ。"""
+    return "tetrisai-bot" in exe.name
+
+
 class ColdClearClient:
     """Cold Clear 2プロセスを1つ起動して使い回すクライアント。
 
@@ -238,7 +243,7 @@ class ColdClearClient:
         if extra_args:
             args += list(extra_args)
         # 開幕に目指すもの。KasugAI だけが受け付ける
-        if opening and "tetrisai-bot" in exe.name:
+        if opening and takes_opening(exe):
             args += ["--opening", opening]
         # 起動したコマンド(実行ファイルと引数)。どのエンジンで動かしたかをデバッグログの先頭に残すため
         self.command = list(args)

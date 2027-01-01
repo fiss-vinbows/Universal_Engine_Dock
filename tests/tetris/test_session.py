@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -15,6 +16,7 @@ import tests.tetris.config_isolation  # noqa: E402,F401  本番の設定を使�
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from uedock.capture.game_window import GameWindow  # noqa: E402
+from uedock.extension import Extension  # noqa: E402
 from uedock.game_mode import LAYOUT_SOLO, LAYOUT_VERSUS, AssistRequest, EngineSpec, SideSetup  # noqa: E402
 from uedock.games.tetris import MODE, assist_view, session  # noqa: E402
 from uedock.games.tetris.assist_view import AssistSettingsPanel, load_assist_view, save_assist_view  # noqa: E402
@@ -35,7 +37,7 @@ class FakeClient:
     started: list["FakeClient"] = []
 
     def __init__(self, engine=None, opening=None, extra_args=None) -> None:  # noqa: ANN001
-        self.engine, self.extra_args = engine, extra_args
+        self.engine, self.opening, self.extra_args = engine, opening, extra_args
         self.closed = 0
         FakeClient.started.append(self)
 
@@ -210,6 +212,27 @@ class EngineTest(Base):
         one, two = FakeClient.started
         self.assertEqual((one.engine, one.extra_args), ((KASUGAI.exe, KASUGAI.weights), None))
         self.assertEqual((two.engine, two.extra_args), ((CC2.exe, None), ["--threads", "4"]))
+
+    def test_c4w_setting_reaches_the_engine_per_side(self) -> None:
+        path = session.side_view_path("2p")
+        save_assist_view(dict(load_assist_view(path), c4w=False), path)
+        both = request([SideSetup("1p", KASUGAI), SideSetup("2p", KASUGAI)])
+        self.addCleanup(session.start_assist(both).stop)
+        self.assertEqual([c.opening for c in FakeClient.started], [None, "ban_c4w"])
+
+        # プラグインの拡張が決めた時は、そちらを使う
+        class Ext(Extension):
+            def client_options(self, game: str, side: str) -> dict:
+                return {"opening": "td"}
+
+        FakeClient.started = []
+        self.addCleanup(session.start_assist(replace(both, extensions=(Ext(),))).stop)
+        self.assertEqual([c.opening for c in FakeClient.started], ["td", "td"])
+        # 登録の起動引数に書いてある時は、重ねて渡さない
+        FakeClient.started = []
+        own = replace(KASUGAI, args=("--opening", "tsd"))
+        self.addCleanup(session.start_assist(request([SideSetup("2p", own)])).stop)
+        self.assertEqual((FakeClient.started[0].opening, FakeClient.started[0].extra_args), (None, ["--opening", "tsd"]))
 
     def test_failure_closes_the_ones_already_started(self) -> None:
         def flaky(engine=None, opening=None, extra_args=None):  # noqa: ANN001, ANN202

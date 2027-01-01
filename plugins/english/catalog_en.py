@@ -315,6 +315,8 @@ ENTRIES: dict[str, str] = {
     '1なら今のミノの置き場所だけ、2以上なら2手目以降の読み筋も小さいドット+番号で表示します。ラインが消える手より先は、RENが続く間だけ表示します。': '1 shows only where to place the current piece; 2 or more also shows later moves in the line as small dots with numbers. Past a move that clears lines, moves are shown only while the REN continues.',
     'テンプレ・パフェの間は、手順をすべて表示する': 'Show every step while following a template or PC',
     'オンにすると、テンプレ(7種1巡の図)や途中で見えたパフェの手順を組んでいる間は、表示手数に関係なく残りの手をすべて番号つきで表示します。AIの提案は表示手数どおりです。ラインが消える手より先は位置がずれるため表示しません。': 'When on, while building a template (a shape for one 7-piece bag) or a PC found midway, all remaining moves are shown with numbers regardless of the move count. AI suggestions follow the move count. Moves after a line clear are not shown because their positions shift.',
+    '<b>AIがC4Wを使う</b>(KasugAIだけ)': '<b>AI uses C4W</b> (KasugAI only)',
+    'オフにすると、AIは開幕も中盤もC4W(中央を4列あけて積むREN)を組みません。開幕は、TDテンプレか開幕TSDを目指します。': 'When off, the AI never builds a C4W (center 4-wide combo), in the opening or midgame. In the opening it aims for a TD template or an opening TSD.',
     '<b>テンプレを使う</b>': '<b>Use templates</b>',
     '支援モードで提示する候補': 'Candidates shown in assist mode',
     'DPCとTDTDの両方を組めるとき:': 'When both DPC and TDTD can be built:',

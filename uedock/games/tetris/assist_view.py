@@ -26,7 +26,10 @@ PC_ODDS_ID = "継続パフェ"
 # pc_odds_first: テンプレと継続パフェの両方を組めるとき継続パフェを優先
 # tdtd_first: DPCとTDTDの両方を組めるときTDTDを優先
 # template_full_plan: テンプレの間は表示手数に関係なく、その図(7種1巡)の残りの手をすべて表示する
-DEFAULT_ASSIST_VIEW = {"templates": True, "pc_odds_first": False, "tdtd_first": False, "template_full_plan": False}
+# c4w: AI が C4W(中央を4列あけて積む REN)を使うか。KasugAI だけに効く
+DEFAULT_ASSIST_VIEW = {"templates": True, "pc_odds_first": False, "tdtd_first": False, "template_full_plan": False, "c4w": True}
+# C4W を使わない時に KasugAI へ渡す「目指すもの」。開幕も中盤も C4W を組まない
+NO_C4W_OPENING = "ban_c4w"
 # 最善手の表示手数(1〜5)も記憶する
 DEFAULT_PLAN_DEPTH = 3
 PLAN_DEPTH_RANGE = (1, 5)
@@ -91,6 +94,11 @@ def worker_options(settings: dict[str, bool]) -> dict:
     }
 
 
+def engine_opening(settings: dict) -> str | None:
+    """設定を、思考エンジンに渡す「目指すもの」(--opening)に直す。None なら何も渡さない(エンジンの既定)。"""
+    return None if settings["c4w"] else NO_C4W_OPENING
+
+
 class AssistSettingsPanel(QtWidgets.QWidget):
     """支援モードの設定欄(起動画面に置く)。切り替えるたびに保存する。"""
 
@@ -129,6 +137,19 @@ class AssistSettingsPanel(QtWidgets.QWidget):
         full_note.setWordWrap(True)
         full_note.setStyleSheet("color: gray;")
         layout.addWidget(full_note)
+
+        # AI が C4W を使うか(KasugAI だけ。ほかのエンジンを選んでいる間は操作できない)
+        self.c4w_switch = MiniSwitch()
+        self.c4w_switch.setChecked(self.settings["c4w"])
+        self.c4w_switch.toggled.connect(lambda on: self._set("c4w", on))
+        layout.addLayout(self._row("<b>AIがC4Wを使う</b>(KasugAIだけ)", self.c4w_switch, indent=0))
+        c4w_note = QtWidgets.QLabel(
+            "オフにすると、AIは開幕も中盤もC4W(中央を4列あけて積むREN)を組みません。"
+            "開幕は、TDテンプレか開幕TSDを目指します。"
+        )
+        c4w_note.setWordWrap(True)
+        c4w_note.setStyleSheet("color: gray;")
+        layout.addWidget(c4w_note)
 
         # テンプレ全体の有無(オフなら開幕TD・パフェ後のスイッチは操作できない)
         self.templates_switch = MiniSwitch()
@@ -184,6 +205,14 @@ class AssistSettingsPanel(QtWidgets.QWidget):
         layout.addStretch(1)
         self._apply_enabled()
 
+    def set_engine(self, name: str) -> None:
+        """このサイドの思考エンジンが変わった。C4W の切り替えは、受け付けるエンジン(KasugAI)の時だけ操作できる。"""
+        from uedock.games.tetris.engine.cold_clear_client import takes_opening
+        from uedock.games.tetris.engine.registry import available_engines
+
+        engine = available_engines().get(name)
+        self.c4w_switch.setEnabled(engine is not None and takes_opening(engine[0]))
+
     @staticmethod
     def _line() -> QtWidgets.QFrame:
         line = QtWidgets.QFrame()
@@ -235,3 +264,17 @@ class AssistSettingsPanel(QtWidgets.QWidget):
             templates and is_shown(self.settings, DPC_TEMPLATE_NAME) and is_shown(self.settings, TDTD_ID)
         )
         self.pc_odds_first_switch.setEnabled(templates and is_shown(self.settings, PC_ODDS_ID))
+
+
+class AssistSettingsScroll(QtWidgets.QScrollArea):
+    """支援モードの設定欄を、縦にスクロールできるようにしたもの(メイン画面に置く)。"""
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None, path: Path | None = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.setWidget(AssistSettingsPanel(path=path))
+
+    def set_engine(self, name: str) -> None:
+        """このサイドの思考エンジンが変わった(共通のメイン画面が呼ぶ)。"""
+        self.widget().set_engine(name)
