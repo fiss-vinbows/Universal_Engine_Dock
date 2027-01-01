@@ -153,10 +153,12 @@ The following data is not in the repository. The other features work without it.
 - Piece sequences of the actual game (`assets/haipuyo.txt.gz`) — without it, the simulator does not offer the actual-sequence mode
 - Digit samples for reading the Puyo score (`config/puyo_score_digits.npz`) — you can make it from your own recording with `tools/make_puyo_score_digits.py`.
   Without it, chain scores come only from simulation
-- Perfect clear finder executable — install [Rust](https://www.rust-lang.org/tools/install) and run the following to build it. Without it, a slower Python version is used
+- Perfect clear finder, Puyo chain score calculator and tracker, and Puyo screen reader — install [Rust](https://www.rust-lang.org/tools/install) and run the following to build them. Without them, slower Python versions are used
 
   ```powershell
   cargo build --release --manifest-path native/pc-search/Cargo.toml
+  cargo build --release --manifest-path native/puyo-chain/Cargo.toml
+  cargo build --release --manifest-path native/puyo-vision/Cargo.toml
   ```
 
 - Engine executables (`engines/`)
@@ -171,6 +173,8 @@ The following data is not in the repository. The other features work without it.
 - `uedock/ui/` — main window
 - `tests/` — tests. `venv\Scripts\python -m unittest discover -s tests -t .`
 - `native/pc-search/` — Tetris searches written in Rust: perfect clears, REN (combos), stacking and input sequences (used by the Tetris simulator and assist mode)
+- `native/puyo-chain/` — Puyo chain score calculation written in Rust (replaying a board and working out the unseen 13th row), and tracking of the board, turns and chains
+- `native/puyo-vision/` — Puyo screen reading written in Rust (cell colors, next pairs, pending garbage and score digits)
 - `tools/build_exe.py` — builds the release (usage at the top of the file)
 
 Code comments are in Japanese.

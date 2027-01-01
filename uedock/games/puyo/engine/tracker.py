@@ -50,14 +50,18 @@ board_reader が返すのは「そのフレームに見えているもの」で�
     端数がどの列に配られたか決められない時は、決まる列だけ足す
 
 色は board_reader のゲーム色名のまま扱う(ama のスロットへの写像は呼び出し側)。
+
+ふだん動くのは、同じ規則の Rust 版(tracker_native)。この Python 版は、DLL が使えない時の代わりと、突き合わせの基準になる。
+規則を変える時は両方を変える(tests/puyo/test_tracker_native.py が突き合わせる)。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .chain_infer import SPAWN_COL, infer_chain, resume_chain, totals_fit
-from .chain_sim import ChainResult, simulate_chain
+from .chain_infer import SPAWN_COL, totals_fit
+from .chain_native import infer_chain, resume_chain, simulate_chain
+from .chain_sim import ChainResult
 from .puyo_field import COLS, ROWS
 from ..vision.cell_classifier import EMPTY, GARBAGE, GAME_COLORS, RED, UNKNOWN
 

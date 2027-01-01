@@ -22,7 +22,7 @@ from PySide6 import QtCore, QtGui
 
 from ..capture.geometry import BoardGeometry
 from ..engine.ama_client import LABEL_TEXT_JA, FieldAnalysis
-from ..engine.chain_sim import simultaneous_colors
+from ..engine.chain_native import simultaneous_colors
 from ..engine.puyo_field import COLS, VISIBLE_ROWS
 from ..vision.cell_classifier import EMPTY, GARBAGE
 from .panel_text_en import to_english

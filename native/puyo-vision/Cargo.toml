@@ -1,0 +1,16 @@
+[package]
+name = "puyo-vision"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "ぷよぷよの画面の読み取り(マスの色・ネクスト・予告おじゃま・点数の数字)。Universal Engine Dock の Python 版と同じ答えを返す"
+
+[lib]
+name = "puyo_vision"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

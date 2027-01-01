@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .engine.chain_infer import ALL_CLEAR_SCORE
 from .vision.score_reader import ScoreReading
 
 # 合計は2回続けて同じ値を読んだら採用する(数字が切り替わる途中のフレームを読まない)
@@ -40,6 +41,7 @@ class ChainCount:
     # (全消しの点は最後の段と一緒に入る)。過去の試合の 492 連鎖で再現が当たっていた連鎖数とすべて一致した(2026-12-12)
     score_steps: int = 0
     totals: list[int] = field(default_factory=list)  # 段ごとの、連鎖の点数の合計(合計が増えるたびに1つ)
+    gain_before: int = 0  # 数え始める前に、合計が最後に増えた点。始まりに気づくのが遅れると、1段目の点が入っている
 
     @property
     def actual(self) -> int:
@@ -60,6 +62,24 @@ class ChainCount:
             return steps + self.cont_steps
         return steps
 
+    def add_missed_first_step(self, step_totals: tuple[int, ...]) -> int:
+        """1段目の点が「始まる前の合計」に入っていたら、連鎖の点数に戻す。戻した点を返す(戻さなければ 0)。
+
+        step_totals は再現の段ごとの合計。1段目が消えた後に連鎖に気づくと、どの段の合計も1段目の点だけ少なくなる
+        (2027-01-01: 正しい 12連鎖 74,060点を外れとし、11連鎖 74,020点と数えた)。最初に読んだ合計が再現の2段目とちょうど
+        合い、数え始める前に1段目の点が合計に入ったのを見ている時だけ直す。"""
+        if len(self.totals) != 1 or len(step_totals) < 2 or self.resumed or self.replay is not None:
+            return 0
+        first, seen = step_totals[0], self.totals[0]
+        if seen in step_totals or seen + first not in (step_totals[1], step_totals[1] + (ALL_CLEAR_SCORE if len(step_totals) == 2 else 0)):
+            return 0
+        if not first <= self.gain_before < first + MIN_STEP_SCORE:  # 前の手の下キーの点と一緒に入ることがある
+            return 0
+        self.base -= first
+        self.totals = [first, seen + first]
+        self.score_steps += 1
+        return first
+
 
 class ChainScoreCounter:
     """1つの盤面の点数欄の読みを受け取り、合計と、数えている連鎖の点数を持つ。"""
@@ -70,6 +90,7 @@ class ChainScoreCounter:
     def reset(self) -> None:
         self.total: int | None = None  # 採用した合計(SCORE_STABLE_READS 回続けて同じ値を読んだもの)
         self._candidate: tuple[int, int] | None = None  # (読んだ合計, 続けて読んだ回数)
+        self._gain = 0  # 合計が最後に増えた点
         self._last_step: tuple[int, int] | None = None  # 直前に読んだ連鎖の段の「a×b」(同じ表示を何度も数えない)
         self.chain: ChainCount | None = None
 
@@ -90,7 +111,7 @@ class ChainScoreCounter:
         if self.total is None or self.counting:
             return None
         prev = self.take()
-        self.chain = ChainCount(base=self.total, now=self.total, why=why)
+        self.chain = ChainCount(base=self.total, now=self.total, why=why, gain_before=self._gain)
         return prev
 
     def end(self, t: float, replay: tuple[int, int] | None = None) -> None:
@@ -153,6 +174,7 @@ class ChainScoreCounter:
         self._candidate = (reading.total, cand[1] + 1) if cand is not None and cand[0] == reading.total else (reading.total, 1)
         if self._candidate[1] < SCORE_STABLE_READS or reading.total == self.total:
             return "", self.chain, None
+        self._gain = reading.total - self.total if self.total is not None else 0
         self.total = reading.total
         if self.chain is not None and reading.total >= self.chain.now:
             if reading.total - self.chain.now >= MIN_STEP_SCORE:

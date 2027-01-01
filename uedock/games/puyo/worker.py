@@ -46,7 +46,8 @@ from .engine.think_input import build_think_input  # noqa: E402
 from .engine.margin_time import margin_target_point  # noqa: E402
 from .engine.background import ImageSaver, ThinkWorker  # noqa: E402
 from .engine.threat import AttackEpisode, TurnClock  # noqa: E402
-from .engine.tracker import Pair, PlayerTracker, Snapshot, clear_spawn_cells, count_puyos, is_covered  # noqa: E402
+from .engine.tracker import Pair, Snapshot, clear_spawn_cells, count_puyos, is_covered  # noqa: E402
+from .engine.tracker_native import PlayerTracker  # noqa: E402
 from .vision.cell_classifier import EMPTY, GAME_COLORS, GARBAGE  # noqa: E402
 from .overlay.renderer import OverlayDrawData, OverlayLayout, PanelRows, plan_dots, render_overlay, render_perf  # noqa: E402
 from .engine.perf_meter import TICK_STATS_SECONDS, CpuMeter, FpsMeter, TickStats  # noqa: E402,F401

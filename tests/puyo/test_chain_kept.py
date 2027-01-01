@@ -172,7 +172,7 @@ class ShownReplayTest(unittest.TestCase):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         self.worker = AssistWorker(calibration=None, client=None, debug_log_path=None)  # type: ignore[arg-type]
         self.worker._log = lambda text: None
-        self.tr = self.worker.trackers["self"]
+        self.tr = self.worker.trackers["self"] = PlayerTracker()  # 簡略な再現を直接入れるので、Python 版の追跡を使う
         self.high = NS(steps=8, score=23_440, step_totals=(100, 420, 1_060, 23_440))
         self.low = NS(steps=1, score=100, step_totals=(100,))
         self.tr.chain_active, self.tr.chain_expected = True, self.high

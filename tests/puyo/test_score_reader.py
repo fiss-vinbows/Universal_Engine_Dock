@@ -16,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtWidgets  # noqa: E402
 
+from uedock.games.puyo.engine.tracker import PlayerTracker  # noqa: E402
 from uedock.games.puyo.vision.score_reader import (  # noqa: E402
     CELL_H,
     CELL_W,
@@ -111,7 +112,7 @@ class ChainScoreTest(unittest.TestCase):
     def test_chain_score_is_the_difference_of_totals(self) -> None:
         # 録画 と同じ並び: 1055 → 40×1 → 1095 → 40×8 → 1415
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=1055)] * 2, 0.0)
         self.assertEqual(w._scores["self"].total, 1055)
         me.chain_expected = None
@@ -129,7 +130,7 @@ class ChainScoreTest(unittest.TestCase):
 
     def test_predicted_score_is_replaced_by_the_game_score(self) -> None:
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=2000)] * 2, 0.0)
         w._on_self_chain_start()
         w._self_fire = (14, 107_100, True)  # 再現(外れていた)
@@ -158,7 +159,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=231)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=8, score=21_260)
         w._on_self_chain_start()
@@ -187,7 +188,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=155)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=5, score=6_020)
         w._on_self_chain_start()
@@ -214,7 +215,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=7_603)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=6, score=9_180)
         w._on_self_chain_start()
@@ -233,7 +234,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=10_216)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=6, score=8_680)
         w._on_self_chain_start()
@@ -252,7 +253,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=337)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()
@@ -275,7 +276,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=0)] * 2, 0.0)
         me.chain_expected = NS(steps=4, score=2_280, step_totals=(40, 360, 1_000, 2_280))
         w._on_self_chain_start()
@@ -293,7 +294,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=1_000)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=3, score=1_000)
         w._on_self_chain_start()
@@ -310,7 +311,7 @@ class ChainScoreTest(unittest.TestCase):
         from types import SimpleNamespace as NS
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=150)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()
@@ -344,7 +345,7 @@ class ChainScoreTest(unittest.TestCase):
         from uedock.games.puyo.worker import ALL_CLEAR_SCORE
 
         w = self.worker
-        me = w.trackers["self"]
+        me = w.trackers["self"] = PlayerTracker()  # 簡略な再現を入れるので、Python 版の追跡を使う
         t = self._feed([ScoreReading(total=11)] * 2, 0.0)
         me.chain_expected = NS(step_totals=(), steps=1, score=40)
         w._on_self_chain_start()

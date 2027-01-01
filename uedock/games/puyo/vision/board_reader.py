@@ -22,6 +22,7 @@ import numpy as np
 
 from ..capture.geometry import BoardGeometry
 from ..engine.puyo_field import COLS, ROWS
+from . import vision_native
 from .banner_detector import AllClearBannerDetector, BannerBackground, BannerMatch, default_detector
 from .cell_classifier import (
     COLORED_S_MIN,
@@ -128,6 +129,29 @@ def read_board(
         hsv[banner_mask] = 0
     match = banner_detector.active if banner_detector is not None else found
 
+    cells, eyeless, fracs = vision_native.read_cells(hsv_raw, banner_mask) or _read_cells(hsv, hsv_raw)
+    if banner_mask is not None and match is not None:
+        detector = banner_detector if banner_detector is not None else default_detector()
+        # 盤面ごとの検出器があれば、文字の下が空の時の見た目と比べる(状態を持たない共有の検出器では覚えない)
+        background = banner_detector.background if banner_detector is not None else None
+        _fix_under_banner(cells, hsv_raw, banner_mask, detector.ink_area(hsv_raw.shape, match), background, match)
+    elif banner_detector is not None:
+        banner_detector.background.prev = None  # 文字が無い間は「止まっている」の数えをやめる(覚えた見た目は残す)
+
+    icon_band = warped_tall[:ICON_BAND_H]
+    icons = default_icon_reader().read(icon_band)
+    pending = icons.value() + sum(
+        1 for col, frac in enumerate(fracs) if frac >= PENDING_GARBAGE_WHITE_FRAC_MIN and not icons.column_has_icon(col)
+    )
+    return BoardReading(
+        cells=cells, pending_garbage=pending, garbage_white_fracs=fracs, eyeless_cells=frozenset(eyeless),
+        banner_score=banner_score, pending_icons=icons.kinds,
+    )
+
+
+def _read_cells(hsv: np.ndarray, hsv_raw: np.ndarray) -> tuple[list[list[str]], set[tuple[int, int]], list[float]]:
+    """全部のマスの判定・色なのに白い目が無いマス・予告帯の列ごとの白割合。hsv は「全消し」の文字を除いた画素、hsv_raw は除く前。
+    vision_native.read_cells の Python 版(規則を変える時は両方を変える)。"""
     cells: list[list[str]] = []
     eyeless: set[tuple[int, int]] = set()
     for row in range(ROWS):
@@ -145,27 +169,35 @@ def read_board(
                 eyeless.add((row, col))
             line.append(label)
         cells.append(line)
-    if banner_mask is not None and match is not None:
-        detector = banner_detector if banner_detector is not None else default_detector()
-        judged: set[tuple[int, int]] = set()
-        if banner_detector is not None:
-            # 盤面ごとの検出器があれば、文字の下が空の時の見た目と比べる(状態を持たない共有の検出器では覚えない)
-            judged = _judge_by_background(cells, hsv_raw, banner_mask, banner_detector.background, match)
-        _garbage_under_banner(cells, hsv_raw, banner_mask, detector.ink_area(hsv_raw.shape, match), skip=judged)
-    elif banner_detector is not None:
-        banner_detector.background.prev = None  # 文字が無い間は「止まっている」の数えをやめる(覚えた見た目は残す)
-
     band = hsv[int(WARP_CELL_PX * BAND_TOP_TRIM_RATIO) : WARP_CELL_PX, :]
     _, fracs = _count_pending_garbage(band, WARP_CELL_PX)
-    icon_band = warped_tall[:ICON_BAND_H]
-    icons = default_icon_reader().read(icon_band)
-    pending = icons.value() + sum(
-        1 for col, frac in enumerate(fracs) if frac >= PENDING_GARBAGE_WHITE_FRAC_MIN and not icons.column_has_icon(col)
-    )
-    return BoardReading(
-        cells=cells, pending_garbage=pending, garbage_white_fracs=fracs, eyeless_cells=frozenset(eyeless),
-        banner_score=banner_score, pending_icons=icons.kinds,
-    )
+    return cells, eyeless, fracs
+
+
+def _fix_under_banner(
+    cells: list[list[str]], hsv_raw: np.ndarray, banner_mask: np.ndarray, ink: np.ndarray, bg: BannerBackground | None, match: BannerMatch
+) -> None:
+    """「全消し」の文字に重なって空と読んだマスを直す(cells をその場で書き換える)。bg があれば、空の時の見た目と比べ、今の見た目を覚える。"""
+    if bg is not None:
+        _prepare_background(bg, hsv_raw, (match.x, match.y))
+    now = hsv_raw.astype(np.int16)
+    if not vision_native.fix_under_banner(cells, hsv_raw, banner_mask, ink, bg):
+        judged = _judge_by_background(cells, hsv_raw, now, banner_mask, bg) if bg is not None else set()
+        _garbage_under_banner(cells, hsv_raw, banner_mask, ink, skip=judged)
+    if bg is not None:
+        bg.prev = now
+
+
+def _prepare_background(bg: BannerBackground, hsv_raw: np.ndarray, anchor: tuple[int, int]) -> None:
+    """文字の位置が大きく動いたら忘れ、覚える場所が無ければ作る。"""
+    if bg.anchor is not None and max(abs(anchor[0] - bg.anchor[0]), abs(anchor[1] - bg.anchor[1])) > BANNER_REF_ANCHOR_MOVE_MAX:
+        bg.reset()
+    if bg.ref is None or bg.ref.shape != hsv_raw.shape:
+        bg.reset()
+        bg.anchor = anchor
+        bg.ref = np.zeros(hsv_raw.shape, dtype=np.int16)
+        bg.known = np.zeros((ROWS, COLS), dtype=bool)
+        bg.still = np.zeros((ROWS, COLS), dtype=np.int32)
 
 
 def _covered_cells(banner_mask: np.ndarray) -> list[tuple[int, int]]:
@@ -180,22 +212,12 @@ def _covered_cells(banner_mask: np.ndarray) -> list[tuple[int, int]]:
 
 
 def _judge_by_background(
-    cells: list[list[str]], hsv_raw: np.ndarray, banner_mask: np.ndarray, bg: BannerBackground, match: BannerMatch
+    cells: list[list[str]], hsv_raw: np.ndarray, now: np.ndarray, banner_mask: np.ndarray, bg: BannerBackground
 ) -> set[tuple[int, int]]:
     """文字に重なって空と読んだマスを、覚えた「空の時の見た目」と比べて直す(cells をその場で書き換える)。
     違う画素が多ければ、色の付いた画素が多いなら色ぷよ、灰色が多いならおじゃま。覚えた見た目で決めたマス(空のままも含む)を返す。
-    あわせて、今のフレームから空の見た目を覚える。"""
+    あわせて、今のフレームから空の見た目を覚える。now は hsv_raw を int16 にしたもの。"""
     px = WARP_CELL_PX
-    anchor = (match.x, match.y)
-    if bg.anchor is not None and max(abs(anchor[0] - bg.anchor[0]), abs(anchor[1] - bg.anchor[1])) > BANNER_REF_ANCHOR_MOVE_MAX:
-        bg.reset()
-    if bg.ref is None or bg.ref.shape != hsv_raw.shape:
-        bg.reset()
-        bg.anchor = anchor
-        bg.ref = np.zeros(hsv_raw.shape, dtype=np.int16)
-        bg.known = np.zeros((ROWS, COLS), dtype=bool)
-        bg.still = np.zeros((ROWS, COLS), dtype=np.int32)
-    now = hsv_raw.astype(np.int16)
     covered = _covered_cells(banner_mask)
     original = [row[:] for row in cells]
 
@@ -248,7 +270,6 @@ def _judge_by_background(
         if below < ROWS and below_empty and bg.still[row, col] >= BANNER_REF_STILL_FRAMES:
             bg.ref[sl] = now[sl]
             bg.known[row, col] = True
-    bg.prev = now
     return judged
 
 
@@ -299,6 +320,9 @@ def read_next(frame_bgr: np.ndarray, rect: tuple[int, int, int, int], origin: tu
         # 枠がキャプチャ範囲の外か大きさが不正(キャリブレーション不良)。落とさず unknown を返す
         return UNKNOWN, UNKNOWN
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    pair = vision_native.read_next(hsv)
+    if pair is not None:
+        return pair
     half = h // 2
     child = classify_cell_hsv(hsv[:half], require_eyes=True, reject_ghost=False)
     axis = classify_cell_hsv(hsv[half:], require_eyes=True, reject_ghost=False)

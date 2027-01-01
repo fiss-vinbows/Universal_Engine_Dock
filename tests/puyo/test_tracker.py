@@ -1721,7 +1721,7 @@ class HiddenRowChainTest(unittest.TestCase):
         from uedock.games.puyo.engine.chain_sim import simulate_chain
 
         col = ["R"] + ["G" if i % 2 else "Y" for i in range(11)]
-        rows = [col[i] + ("RRR..." if i == 0 else ".....") for i in range(12)]
+        rows = [col[i] + ("RRR.." if i == 0 else ".....") for i in range(12)]
         before = grid(rows)
         before[0][0] = R  # 13段目の赤
         exp = simulate_chain(before)

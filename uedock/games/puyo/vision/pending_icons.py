@@ -38,6 +38,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import vision_native
+
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 CELL_PX = 32
 COLS = 6
@@ -166,6 +168,8 @@ class PendingIconReader:
             filled = tpl.copy()
             filled[~inside] = tpl[inside].mean(axis=0).astype(np.uint8)
             self.filled[kind] = filled
+        self._native = vision_native.IconTemplates(
+            [(k, self.templates[k], self.filled[k], self.masks[k], k in BLOCK_RECTS) for k in KINDS])
 
     def read(self, band_bgr: np.ndarray) -> IconReading:
         """帯の画像(warp(rows_above=2) の上 BAND_H 画素、幅 6 列)からアイコンを読む。
@@ -175,6 +179,9 @@ class PendingIconReader:
              候補にして、高い順に近すぎない(MIN_ICON_DISTANCE)ものを残す。予告が無ければここで終わる。
           2. 種類: 残った位置だけマスク付きの一致(正確だが遅い)で種類を決める。速い方式は光の演出の下で一致度が
              大きく下がり(大 0.75→0.45)、小さい見本の方が高くなって種類を取り違えた(001_turn10)。"""
+        found_native = self._native.read(band_bgr)
+        if found_native is not None:
+            return IconReading(*found_native)
         # 左右を広げる(中心 x は最後に元の帯の座標に戻す)
         band_bgr = cv2.copyMakeBorder(band_bgr, 0, 0, EDGE_PAD, EDGE_PAD, cv2.BORDER_REPLICATE)
         cands: list[tuple[float, int]] = []  # (速い一致度, 中心x)

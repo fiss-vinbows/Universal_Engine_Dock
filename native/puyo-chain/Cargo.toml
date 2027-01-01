@@ -1,0 +1,16 @@
+[package]
+name = "puyo-chain"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "ぷよぷよの連鎖の点数計算(再現・見えない13段目の逆算)と、盤面・手番・連鎖の追跡。Universal Engine Dock の Python 版と同じ答えを返す"
+
+[lib]
+name = "puyo_chain"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

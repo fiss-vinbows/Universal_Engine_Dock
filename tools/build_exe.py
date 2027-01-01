@@ -5,7 +5,8 @@
     - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の重み・styles.toml・weights.json
     - YamaNEKO: ../Puyo-YamaNEKO/engine/bin/yamaneko-bridge.exe と ../Puyo-YamaNEKO/weights/ の重み
     - 継続パフェの計算(pc-odds): ../TetrisAI/native/pc-odds/target/release/pc-odds.exe
-同じく、このリポジトリの中のパフェ探索(pc-search)がビルド済みであること(native/pc-search で cargo build --release)
+同じく、このリポジトリの中のパフェ探索(pc-search)・連鎖の点数計算と追跡(puyo-chain)・ぷよの画面の読み取り(puyo-vision)が
+ビルド済みであること(native/ のそれぞれで cargo build --release)
 ama と Cold Clear 2 は同梱しない。
 
 セキュリティソフトの誤検知を減らすため、PyInstaller の起動部分(ブートローダー)は手元でビルドしたものを使う。
@@ -63,6 +64,8 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     (WORK / "TetrisAI" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
     # このリポジトリの中のもの(ライセンスは本体と同じ GPL v3。外部のライブラリは使っていない)
     (ROOT / "native" / "pc-search" / "target" / "release" / "pc-search.exe", "pc-search/pc-search.exe"),
+    (ROOT / "native" / "puyo-chain" / "target" / "release" / "puyo_chain.dll", "puyo-chain/puyo_chain.dll"),
+    (ROOT / "native" / "puyo-vision" / "target" / "release" / "puyo_vision.dll", "puyo-vision/puyo_vision.dll"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
     # tetris_c4.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
@@ -74,6 +77,8 @@ ENGINE_DESCRIPTIONS = {
     "tetrisai-bot.exe": "KasugAI (Tetris engine, TBP)",
     "pc-odds.exe": "pc-odds (perfect clear calculator)",
     "pc-search.exe": "pc-search (perfect clear finder)",
+    "puyo_chain.dll": "puyo-chain (Puyo chain score calculator and game tracker)",
+    "puyo_vision.dll": "puyo-vision (Puyo screen reader)",
     "yamaneko-bridge.exe": "YamaNEKO (Puyo engine)",
 }
 AUTHOR = "fiss-vinbows"
@@ -164,7 +169,7 @@ def copy_engines(target: Path, version: str) -> None:
     for src, rel in ENGINE_FILES:
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.suffix == ".exe":
+        if dest.suffix in (".exe", ".dll"):
             shutil.copy2(src, dest)
             mask_home_path(dest)
             blank_embedded_notes(dest)

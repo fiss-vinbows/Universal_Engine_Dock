@@ -41,11 +41,15 @@ from .chain_fire import (
 )
 from .chain_score import MIN_STEP_SCORE
 from .engine.background import LogWriter
-from .engine.chain_infer import hidden_row_settled, totals_fit
-from .engine.chain_sim import ChainResult, simulate_chain
+from .engine import chain_native, tracker_native
+from .engine.chain_infer import SPAWN_COL, totals_fit
+from .engine.chain_native import hidden_row_settled, simulate_chain
+from .engine.chain_sim import ChainResult, drop, pop_step
 from .engine.perf_meter import TickStats
 from .engine.puyo_field import COLS, ROWS
-from .engine.tracker import PlayerTracker, Snapshot, TrackerEvent, count_puyos, pair_known
+from .engine.tracker import Snapshot, TrackerEvent, count_puyos, pair_known
+from .engine.tracker_native import PlayerTracker
+from .vision import vision_native
 from .vision.banner_detector import AllClearBannerDetector
 from .vision.board_reader import read_board, read_next
 from .vision.cell_classifier import EMPTY, GAME_COLORS, GARBAGE
@@ -162,8 +166,10 @@ class SideWatch(ChainFireMeter):
         self._recent: deque[tuple[float, list[list[str]]]] = deque(maxlen=RECENT_BOARDS)  # 最近読んだ盤面
         self._settled_before: list[list[str]] | None = None  # 今の1枚を読む前の、確定盤面
         self._fired: tuple[int, list[tuple[str, list[list[str]]]]] | None = None  # 発火した時の (再現の点数, 盤面)。記録したら None
+        self._fired_hands = "なし"  # 発火した時に覚えていた、13段目に置いた手
         self._settled_key: tuple | None = None
         self._settled = False
+        self._slip_key: tuple | None = None  # 途中の列で止まったかを、最後に調べた時の盤面と点数
         if self._last_placed > FIRST_TURNS:
             self._placements.clear()
             self._last_placed = -1
@@ -262,6 +268,10 @@ class SideWatch(ChainFireMeter):
             last = cells
         if me.chain_before is not None:
             boards.append(("再現に使った盤面", [row[:] for row in me.chain_before]))
+        # 13段目は画面に見えないので、どの手から決めたかを残す(2027-01-01: 13段目の紫が、本当は無かった)
+        self._fired_hands = "・".join(
+            f"手番{turn} " + "、".join(f"{ROWS - r}段目{c + 1}列目 {BOARD_LETTERS.get(x, '?')}" for (r, c), x in cells.items())
+            for turn, cells in sorted(self._hands.items()) if any(r == 0 for r, _c in cells) or len(cells) < 2) or "なし"
         self._fired = (me.chain_expected.score if me.chain_expected is not None else 0, boards)
 
     def _log_boards(self, why: str) -> None:
@@ -271,6 +281,7 @@ class SideWatch(ChainFireMeter):
         boards, self._fired = self._fired[1], None
         if boards:
             self._log(f"[{self._now:7.2f}s] 盤面の記録: {why}\n{boards_text(boards)}")
+            self._log(f"[{self._now:7.2f}s] 13段目に置いたと教わった手: {self._fired_hands}")
 
     # ---- 置いた手 ----
 
@@ -281,6 +292,11 @@ class SideWatch(ChainFireMeter):
             self._restarted = True
         if turn != self._last_placed:
             self._learned_at = self._now
+        before = self._placements.get(turn)
+        if before is not None and before != cells and any(r == 0 for r, _c in (*before, *cells)):
+            def text(hand: Placement) -> str:
+                return "、".join(f"{ROWS - r}段目{c + 1}列目" for r, c in hand) or "なし"
+            self._log(f"[{self._now:7.2f}s] 教わった手{turn} が変わった: {text(before)} → {text(cells)}")
         self._last_placed = turn
         self._placements[turn] = cells
 
@@ -390,8 +406,45 @@ class SideWatch(ChainFireMeter):
             if model is None or any(seen[r][c] in GAME_COLORS and model.cells[r][c] == EMPTY for r in range(1, ROWS) for c in range(COLS)):
                 continue
             cells = [[model.cells[r][c] if (r, c) in model.sure else seen[r][c] for c in range(COLS)] for r in range(ROWS)]
+            for c in range(COLS):  # 13段目は見えない。12段目の手を教わっている列の色ぷよは、教わった物だけ(おじゃまは降ることがある)
+                if (1, c) in model.sure and cells[0][c] in GAME_COLORS:
+                    cells[0][c] = model.cells[0][c]
             return BoardModel(cells, model.sure, model.upto)
         return BoardModel([row[:] for row in seen], set(), upto)  # 教わった所と違う所に色ぷよがある: 見えたとおりにする
+
+    @staticmethod
+    def _landed(before: Board, cells: Placement) -> Placement:
+        """before の上に、cells の列へ上下の順のまま置いた時のマス。盤面の上に出る物は入れない。"""
+        out: Placement = {}
+        for (_r, c), color in sorted(cells.items(), reverse=True):  # 下のマスから
+            r = next((r for r in range(ROWS - 1, -1, -1) if before[r][c] == EMPTY and (r, c) not in out), None)
+            if r is not None:
+                out[r, c] = color
+        return out
+
+    def _lower_floating(self, me: PlayerTracker) -> None:
+        """今の手が、13段目に入ると教わったのに確定盤面では下が空いていたら、着地する段に直す。
+
+        教わった時の盤面の列が実際より高いと、置く所も高くなる。同じ色の組ぷよは、相方のマスに同じ色が見えるので、
+        追跡の確かめ(_with_pending_hidden)を通ってしまう(2027-01-01: 紫・紫が 11・12段目に入ったのに 12・13段目と教わり、
+        13段目に無い紫を足して、12連鎖 82,740点を 84,940点と知らせた)。"""
+        cells = self._placements.get(me.turn)
+        if cells is None or me.settling or me.chain_active or me.turn <= self._fired_turn or not any(r == 0 for r, _c in cells):
+            return  # 撃ち終わった手は、置いた列が消えて低くなっている
+        boards = [me.settled]
+        if self._model is not None:
+            known = self._advance(self._model, me.turn)
+            if known is None:
+                return  # 分かっている盤面と、教わった手が合っていない
+            boards.append(known.cells)
+        landed = self._landed(boards[0], cells)
+        if any(self._landed(board, cells) != landed for board in boards[1:]):
+            return
+        if len(landed) != len(cells) or any(r == 0 for r, _c in landed):
+            return
+        self._placements[me.turn] = landed
+        self._log(f"[{self._now:7.2f}s] 教わった手{me.turn} は下が空いているので、着地する段に直す: "
+                  + "、".join(f"{ROWS - r}段目{c + 1}列目 {BOARD_LETTERS.get(x, '?')}" for (r, c), x in landed.items()))
 
     def _note_take_in(self, me: PlayerTracker, events: list[TrackerEvent]) -> None:
         """確定盤面が新しくなったら、分かっている盤面を進める。連鎖が終わったら、前の手を捨てる。"""
@@ -453,6 +506,13 @@ class SideWatch(ChainFireMeter):
         steps, score, firing = int(fire[0]), int(fire[1]), bool(fire[2])
         counting = self._scores["self"].chain
         shown_result = self._told is not None and not self._told[2]
+        if firing and self.trackers["self"].chain_before_source == "taught_placement" and (
+                counting is None or (counting.steps == 0 and counting.actual < MIN_STEP_SCORE)):
+            # 点滅を見ていない。試合の決着で盤面が消えただけかもしれないので、ゲームの点数の表示が動くのを待つ
+            # (2026-12-31: 決着で消えた盤面を、3連鎖 1,600点と知らせた)
+            if not shown_result:
+                self._tell(None)
+            return
         if firing:
             if self._sure is not None and not self._doubt and (steps, score) == (self._sure[0], self._sure[1] + ALL_CLEAR_SCORE):
                 return  # 最後の段と一緒に全消しの点が入った。外れではないので、確定するまで値を変えない
@@ -499,12 +559,16 @@ class SideWatch(ChainFireMeter):
         """本物の連鎖か。試合の終わりに盤面が消えるのも、追跡には再現できない1連鎖に見える。"""
         counted = self._scores["self"].chain
         # 連鎖の点は1段目でも40点ある。それより少ないのは下キーの点
-        return score >= MIN_STEP_SCORE or steps >= 2 or (
-            counted is not None and (counted.steps > 0 or counted.actual >= MIN_STEP_SCORE))
+        if score >= MIN_STEP_SCORE or (counted is not None and (counted.steps > 0 or counted.actual >= MIN_STEP_SCORE)):
+            return True
+        # 段数だけでは、点数の表示を読めない時しか信じない。決着の演出で盤面が隠れると、段が進んだように見える
+        # (2026-12-31: 決着の後の約5秒、連鎖中と知らせた)
+        return self._score_reader is None and steps >= 2
 
     def _refine_chain(self, who: str) -> None:
         # 知らせた値がゲームの点数と合っている間は、逆算し直さない。落ちる途中の盤面で13段目を決め直し、正しい値を疑うことがある
         # (2026-12-31: 正しい 12連鎖 73,280点を、2段目の途中で 85,040点に変えた)
+        self._correct_slipped(self.trackers[who])
         exp, counted = self.trackers[who].chain_expected, self._scores[who].chain
         if (self._sure is not None and not self._doubt and exp is not None and (exp.steps, exp.score) == self._sure
                 and totals_fit(exp.step_totals, counted.totals if counted is not None else [])):
@@ -536,13 +600,90 @@ class SideWatch(ChainFireMeter):
         """再現が、見えない13段目の推測によって変わらないか。"""
         if me.chain_before is None or me.chain_expected is None:
             return False
-        key = (id(me.chain_before), id(me.chain_expected), len(me.chain_seen))
+        counted = self._scores["self"].chain
+        totals = tuple(counted.totals) if counted is not None else ()
+        key = (me.chain_before, me.chain_expected, len(me.chain_seen), totals)
         if key != self._settled_key:
             self._settled_key = key
-            replay = simulate_chain(me.chain_before)  # 途中の盤面から逆算した値は、発火直前の盤面とは合わない
-            self._settled = ((replay.steps, replay.score) == (me.chain_expected.steps, me.chain_expected.score)
-                             and hidden_row_settled(me.chain_before, me.chain_seen, self._known_columns(me)))
+            expected = (me.chain_expected.steps, me.chain_expected.score)
+            known = self._known_columns(me)
+            r = simulate_chain(me.chain_before)
+            self._settled = (r.steps, r.score) == expected and hidden_row_settled(me.chain_before, me.chain_seen, known)
         return self._settled
+
+    def _correct_slipped(self, me: PlayerTracker) -> None:
+        """13段目だけに置いた手が、途中の列で止まっていたと分かったら、知らせた値を1回だけ直す。
+
+        始めは教わったとおりの値を知らせる。疑いがあるだけで隠すと、正しい値を連鎖の終わりまで出せない
+        (2027-01-01: 16連鎖 127,260点を22秒間隠した)。ゲームの点数か、連鎖中に見えた盤面が、途中で止まった時の方とだけ
+        合ったら、止まっていたとする。"""
+        exp, counted = me.chain_expected, self._scores["self"].chain
+        if self._sure is None or self._doubt or me.chain_before is None or exp is None or (exp.steps, exp.score) != self._sure:
+            return
+        if counted is not None and (counted.resumed or counted.replay is not None):
+            return
+        totals = tuple(counted.totals) if counted is not None else ()
+        key = (me.chain_before, len(me.chain_seen), totals)
+        if key == self._slip_key:
+            return
+        self._slip_key = key
+        boards = self._slipped_boards(me.chain_before)
+        if not boards:
+            return
+        seen = me.chain_seen
+        fits = totals_fit(exp.step_totals, totals)
+        found: dict[tuple[int, int], tuple[Board, ChainResult]] = {}
+        for board in boards:
+            result = simulate_chain(board)
+            if totals_fit(result.step_totals, totals) and (not fits or self._only_second_seen(me.chain_before, board, seen)):
+                found[result.steps, result.score] = board, result
+        if len(found) != 1:
+            return  # どこで止まったか決まらない。点数と合わなければ、外れとして扱う
+        (value, (board, result)), = found.items()
+        self._log(f"[{self._now:7.2f}s] 13段目に置いた手が途中の列で止まっていた: {self._sure[0]}連鎖 {self._sure[1]:,}点 → {value[0]}連鎖 {value[1]:,}点")
+        me.chain_before, me.chain_expected = board, result
+        self._sure = value
+        self._self_fire = (*value, True)
+
+    @staticmethod
+    def _only_second_seen(first: Board, second: Board, seen: list[Board]) -> bool:
+        """連鎖中に見えた盤面が、second から始めた時の段の後の盤面とだけ合うか(2つの見える所が違う段で比べる)。"""
+        def steps(board: Board) -> list[Board]:
+            out: list[Board] = []
+            board = drop([row[:] for row in board])
+            while (step := pop_step(board, len(out))) is not None:
+                board = step[0]
+                out.append(board)
+            return out
+
+        def visible(board: Board) -> tuple:
+            return tuple(x for r in range(1, ROWS) for c, x in enumerate(board[r]) if (r, c) != (1, SPAWN_COL))
+
+        one, two = ({visible(b) for b in steps(b0)} for b0 in (first, second))
+        looked = {visible(b) for b in seen}
+        return bool(looked & (two - one)) and not looked & (one - two)
+
+    def _slipped_boards(self, before: Board) -> list[Board]:
+        """13段目だけに置いた手が、横移動を逃して途中の列で止まっていた時の、発火直前の盤面。画面では見分けられない。
+        (2026-12-31: 1列目と教わった緑が2列目にあり、12連鎖 74,540点を 73,750点と知らせた)"""
+        out: list[Board] = []
+        for turn, cells in self._hands.items():
+            if len(cells) != 1:  # もう1個が見える手は、置いた所を確かめられる。両方が13段目の手も、教わったとおりとする
+                continue
+            ((r, c), color), = cells.items()
+            if r != 0 or before[0][c] != color:
+                continue
+            step = 1 if c < SPAWN_COL else -1
+            for stop in range(c + step, SPAWN_COL, step):
+                if self._full_from.get(stop, turn + 1) > turn:
+                    break  # その時は12段目が空いていた: 止まれば落ちて見えたはず
+                board = [row[:] for row in before]
+                board[0][c] = EMPTY
+                later = any(n > turn and (0, stop) in hand for n, hand in self._hands.items())
+                if board[0][stop] not in GAME_COLORS or later:  # 13段目は先に置いた方が残り、後のぷよはその上で消える
+                    board[0][stop] = color
+                out.append(board)
+        return out
 
     def read(self, t: float, frame_bgr: np.ndarray, player: PlayerCalibration, origin: tuple[int, int]) -> None:
         """画面を1枚読んで、値を進める。"""
@@ -560,10 +701,13 @@ class SideWatch(ChainFireMeter):
         if board.banner_score >= ALL_CLEAR_BANNER_MIN_SCORE:
             self._all_clear_from_banner(t, "self")
         me = self.trackers["self"]
+        self._lower_floating(me)
         self._hint(me)
         self._settled_before = [row[:] for row in me.settled]
         self._recent.append((t, snap.cells))
-        me.placement_taught = {me.turn, me.turn - 1} <= self._used
+        # 出現の直後は、置いたのは1つ前の手。今の手がまだ届いていなくても、推測しない
+        # (2026-12-31: 出現の33ms後に推測し、無い青を13段目に足して、13連鎖 95,740点を 8連鎖 39,960点と出した)
+        me.placement_taught = (me.turn - 1 if me.settling else me.turn) in self._used
         self._teach_board(me)
         events = me.update(snap)
         self._note_take_in(me, events)
@@ -656,7 +800,10 @@ class ChainWatch(QtCore.QThread):
     def _loop(self, grabber: ScreenGrabber) -> None:
         w = self._window
         self._log(f"===== 連鎖の点数の読み取り {datetime.now().isoformat(timespec='seconds')} サイド={'・'.join(self._sides)} "
-                  f"ウィンドウ=({w.left}, {w.top}) {w.width}×{w.height} 点数表示を読む={self._reads_score} =====")
+                  f"ウィンドウ=({w.left}, {w.top}) {w.width}×{w.height} 点数表示を読む={self._reads_score} "
+                  f"点数の計算={'Rust' if chain_native.available() else 'Python'} "
+                  f"画面の読み取り={'Rust' if vision_native.available() else 'Python'} "
+                  f"追跡={'Rust' if tracker_native.available() else 'Python'} =====")
         t0 = time.perf_counter()
         stats, cpu_from, wall_from = TickStats(), time.thread_time(), t0
         while not self._stopping.is_set():

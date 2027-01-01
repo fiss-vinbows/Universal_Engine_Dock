@@ -301,6 +301,10 @@ class ChainFireMeter:
                 a, b = reading.step
                 self._log(f"[{t:7.2f}s] {label}: {cs.steps}段目 {a}×{b}")
             elif event == "total" and cs is not None:
+                exp = self.trackers[who].chain_expected
+                missed = cs.add_missed_first_step(exp.step_totals) if exp is not None else 0
+                if missed:
+                    self._log(f"[{t:7.2f}s] {label}: 数え始める前に入っていた1段目の {missed}点を、連鎖の点数に戻す")
                 self._log(f"[{t:7.2f}s] {label}: 合計 {reading.total:,}(連鎖の点数 ここまで {cs.actual:,}点・{cs.steps}段)")
                 if who == "self":
                     self.trackers[who].note_chain_total(cs.actual, t)

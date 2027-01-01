@@ -17,6 +17,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import vision_native
+
 # 1920×1080 の画面での1マスの大きさ(px)と、マスの数
 CELL_W, CELL_H = 42, 58
 CELLS = 8
@@ -111,6 +113,7 @@ class ScoreReader:
         ex = np.stack([_half(e.astype(np.float32)) for e in exemplars]) if len(exemplars) else np.zeros((0, 1, 1), np.float32)
         self._h, self._w = ex.shape[1], ex.shape[2]
         self._ex = ex.reshape(len(ex), -1)
+        self._native = vision_native.DigitSamples(self._ex)
 
     @classmethod
     def load(cls, path: Path) -> "ScoreReader | None":
@@ -143,6 +146,11 @@ class ScoreReader:
 
     def read_strip(self, strip_gray: np.ndarray) -> ScoreReading | None:
         """crop_strip の画像を読む。どれかのマスが読めなければ None(連鎖の演出・画面の切り替わりなど)。"""
+        found = self._native.read(strip_gray)
+        if found is not None:
+            if vision_native.UNREAD in found:
+                return None
+            return _parse([" " if i == vision_native.BLANK else self.names[i] for i in found])
         t = ternary(strip_gray)
         half = _half(t)
         chars = []
