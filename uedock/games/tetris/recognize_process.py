@@ -19,10 +19,11 @@ from typing import Any
 # 子プロセスの起動(numpy などの読み込みに1秒ほど)を待つ上限と、1回の認識を待つ上限(秒)
 START_TIMEOUT_SEC = 15.0
 RECOGNIZE_TIMEOUT_SEC = 5.0
+_WAIT = "wait"  # 依頼の代わりに送ると、画面の新しい絵が届くまで待つ
 
 
 def _serve(conn) -> None:  # noqa: ANN001
-    """子プロセス: 依頼(キャリブレーション, 引数)を受けて、撮影と認識をして結果を返す。None で終わる。"""
+    """子プロセス: 依頼(キャリブレーション, 引数)を受けて、撮影と認識をして結果を返す。_WAIT なら待つだけ。None で終わる。"""
     from uedock.games.tetris.recognition import recognize
     from uedock.capture.tetris_capture import TetrisCapture
 
@@ -32,6 +33,10 @@ def _serve(conn) -> None:  # noqa: ANN001
             message = conn.recv()
             if message is None:
                 break
+            if message == _WAIT:
+                capture.wait_new_frame()
+                conn.send(("ok", None, None))
+                continue
             calibration, kwargs = message
             started = time.perf_counter()
             capture.last_grab_ms = 0.0
@@ -80,14 +85,21 @@ class RecognizerProcess:
         return status, result
 
     def recognize(self, calibration, **kwargs: Any):  # noqa: ANN001, ANN201
-        requested_at = time.perf_counter()
-        self._conn.send((calibration, kwargs))
-        if not self._conn.poll(RECOGNIZE_TIMEOUT_SEC):
-            raise TimeoutError("画像認識の子プロセスから応答がありません")
-        status, result = self._receive(requested_at)
+        status, result = self._ask((calibration, kwargs))
         if status != "ok":
             raise RuntimeError(f"子プロセスでの認識エラー: {result}")
         return result
+
+    def wait_new_frame(self) -> None:
+        """前に撮った後の、画面の新しい絵が届くまで待つ(TetrisCapture.wait_new_frame)。"""
+        self._ask(_WAIT)
+
+    def _ask(self, message: object) -> tuple[str, Any]:
+        requested_at = time.perf_counter()
+        self._conn.send(message)
+        if not self._conn.poll(RECOGNIZE_TIMEOUT_SEC):
+            raise TimeoutError("画像認識の子プロセスから応答がありません")
+        return self._receive(requested_at)
 
     def close(self) -> None:
         try:

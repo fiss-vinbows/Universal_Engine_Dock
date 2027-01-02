@@ -19,7 +19,7 @@ from uedock.paths import app_root
 CAPTURE_DLL = bundled_engine(
     "screen-capture/screen_capture.dll", app_root() / "native" / "screen-capture" / "target" / "release" / "screen_capture.dll"
 )
-VERSION = 1  # native/screen-capture/src/lib.rs の VERSION と同じ値。違う(古い)DLL は使わない
+VERSION = 2  # native/screen-capture/src/lib.rs の VERSION と同じ値。違う(古い)DLL は使わない
 
 
 def load(path: Path) -> ctypes.CDLL | None:
@@ -32,6 +32,9 @@ def load(path: Path) -> ctypes.CDLL | None:
         ptr, area = ctypes.c_void_p, [ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32]
         dll.screen_capture_open.argtypes = [*area, ptr]
         dll.screen_capture_grab.argtypes = [ptr, *area, ctypes.c_int32, ptr]
+        dll.screen_capture_update.argtypes = [ptr]
+        dll.screen_capture_frames.argtypes = [ptr]
+        dll.screen_capture_frames.restype = ctypes.c_uint64
         dll.screen_capture_close.argtypes = [ptr]
         dll.screen_capture_close.restype = None
     except (OSError, AttributeError):
@@ -68,6 +71,15 @@ class NativeOutput:
         self._library = dll
         left, top, right, bottom = rect
         _check(dll.screen_capture_open(left, top, right - left, bottom - top, ctypes.byref(self._handle)))
+
+    @property
+    def new_frames(self) -> int:
+        """届いた新しい画面の絵の数。"""
+        return self._library.screen_capture_frames(self._handle)
+
+    def update(self) -> None:
+        """新しい絵が届いていれば受け取る(待たない)。"""
+        _check(self._library.screen_capture_update(self._handle))
 
     def grab(self, area: tuple[int, int, int, int], rgb: bool = False) -> np.ndarray:
         """area(左, 上, 幅, 高さ。仮想画面の物理ピクセル)を BGR(rgb=True なら RGB)で返す。"""

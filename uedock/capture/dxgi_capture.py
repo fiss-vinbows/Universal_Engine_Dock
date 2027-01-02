@@ -186,7 +186,7 @@ class _Output:
             self.staging_size = (width, height)
         return self.staging
 
-    def _update_desktop(self) -> None:
+    def update(self) -> None:
         """新しい画面の絵が届いていれば desktop へ写す。まだ1枚も写していない時は、届くまで少し待つ。
 
         作った直後は、マウスの動きだけの知らせ(LastPresentTime が 0。テクスチャはまだ黒い)が先に届くことがあるので、
@@ -234,7 +234,7 @@ class _Output:
     def grab(self, area: tuple[int, int, int, int], rgb: bool = False) -> np.ndarray:
         """area(左, 上, 幅, 高さ。仮想画面の物理ピクセル)を BGR(rgb=True なら RGB)で返す。"""
         left, top, width, height = area
-        self._update_desktop()
+        self.update()
         staging = self._staging_for(width, height)
         x, y = left - self.rect[0], top - self.rect[1]
         box = _Box(x, y, 0, x + width, y + height, 1)
@@ -322,6 +322,7 @@ class DesktopDuplicationGrabber:
     def __init__(self, make: Callable[..., object] | None = None) -> None:
         self._make = make
         self._output = None  # _Output か、同じ使い方の物(dxgi_native.NativeOutput)
+        self._seen = 0  # 前に撮った時の、届いた絵の数
 
     def _output_for(self, area: tuple[int, int, int, int]):  # noqa: ANN202
         if self._output is not None and _contains(self._output.rect, area):
@@ -360,7 +361,20 @@ class DesktopDuplicationGrabber:
     def grab_rgb(self, area: tuple[int, int, int, int]) -> np.ndarray:
         """grab と同じ範囲を RGB で返す。"""
         with _lock:
-            return self._output_for(area).grab(area, rgb=True)
+            output = self._output_for(area)
+            frame = output.grab(area, rgb=True)
+            self._seen = output.new_frames
+            return frame
+
+    def has_new_frame(self) -> bool:
+        """前の grab_rgb の後に、画面の新しい絵が届いたか(待たない)。
+
+        絵の数で見るので、分け合っている録画などが先に受け取った絵も見逃さない。"""
+        with _lock:
+            if self._output is None:
+                return False
+            self._output.update()
+            return self._output.new_frames != self._seen
 
     def uses(self, kind: type) -> bool:
         """今使っている物が kind か(ほかの人が先に作った物を分けてもらっていることがある)。"""

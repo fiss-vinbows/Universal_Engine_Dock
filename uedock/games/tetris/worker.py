@@ -169,7 +169,7 @@ DEBUG_FRAMES_DIR = app_root() / "debug_frames"
 # 撮影範囲(盤面+HOLD+NEXT欄)をアプリ自身で録画できるようにする。実際の
 # 保存先は支援モード開始のたびに_new_debug_log_paths()が生成する。
 
-# 画面録画の目標フレームレート。毎tick(IDLE_SLEEP_MS=8ms間隔)書き出すと
+# 画面録画の目標フレームレート。毎tick書き出すと
 # ファイルサイズ・エンコード負荷が過大になるため間引く。人間が後から見て
 # 状況を追うには15fps程度で十分。
 VIDEO_RECORD_FPS = 15.0
@@ -1785,7 +1785,7 @@ class AssistWorker(QtCore.QThread):
     QTimerは処理完了後にしか次のtimeoutを発火しないため、実質的な周期が
     処理時間に引きずられてどんどん間延びしていた（実機で「提案がまだ遅い」と
     報告された）。ここでは別スレッドで固定間隔の待機を挟まないループを回し、
-    変化がなかった時だけ短いIDLE_SLEEP_MSで休むことで、新しいミノのスポーンに
+    変化がなかった時だけ、画面の新しい絵が届くまで休むことで、新しいミノのスポーンに
     対する反応を「1回分の処理時間」程度まで縮める。
     """
 
@@ -1806,15 +1806,6 @@ class AssistWorker(QtCore.QThread):
     fatal_error = QtCore.Signal(str)
     # 観測の FPS(1秒ごと)。上のバーに出す
     fps_ready = QtCore.Signal(float)
-
-    # 有意な変化がない間、CPU使用率を抑えるための最小待機時間。
-    # 短すぎるとポーリングでCPUを占有し、長すぎると反応が遅れる。
-    # Cold Clear 2との通信自体は1回あたり1ms未満(実測)と極めて高速なため、
-    # ボトルネックにはならない。一方この値は「新しいミノがスポーンしてから
-    # 次にrecognize()が呼ばれるまでの最大遅延」に直結するため、体感速度への
-    # 影響が大きい。「提案がまだ遅い」という指摘を受け、CPU負荷が問題にならない
-    # 範囲で20msから短縮した。
-    IDLE_SLEEP_MS = 8
 
     # 同じミノを操作している間、Cold Clear 2への再問い合わせ(poll_suggestion)は
     # この間隔以上空けてから行う。段階的思考の導入で提案がどんどん更新される
@@ -2253,6 +2244,23 @@ class AssistWorker(QtCore.QThread):
             self._capture_method = method
             self._debug_log_file.write(f"----- 画面の撮影={method} -----\n")
 
+    def _rest(self, capture: TetrisCapture) -> None:
+        """次の読み取りまで休む。画面の新しい絵が届いたらすぐ戻る(TetrisCapture.wait_new_frame)。"""
+        if self._recognizer is None:
+            capture.wait_new_frame()
+            return
+        try:
+            self._recognizer.wait_new_frame()
+        except (OSError, EOFError, TimeoutError) as exc:
+            self._drop_recognizer(exc)
+
+    def _drop_recognizer(self, reason: Exception) -> None:
+        """子プロセスが動かなくなった。以後はこのスレッドで認識する。"""
+        if self._debug_log_file is not None:
+            self._debug_log_file.write(f"\n===== 画像認識の子プロセスをやめる: {reason} =====\n")
+        self._recognizer.close()
+        self._recognizer = None
+
     def _observed_at(self) -> float:
         """今の読み取りの時刻。「続いているか」(persistence.py)を数えるのに使う。"""
         return time.monotonic()
@@ -2286,11 +2294,7 @@ class AssistWorker(QtCore.QThread):
                 try:
                     recognition = self._recognizer.recognize(self.calibration, **hints)
                 except (OSError, EOFError, TimeoutError, RuntimeError) as exc:
-                    # 子プロセスが動かなくなった。以後はこのスレッドで認識する
-                    if self._debug_log_file is not None:
-                        self._debug_log_file.write(f"\n===== 画像認識の子プロセスをやめる: {exc} =====\n")
-                    self._recognizer.close()
-                    self._recognizer = None
+                    self._drop_recognizer(exc)
             if self._recognizer is None:
                 recognition = recognize(self.calibration, capture, **hints)
         except Exception as exc:  # noqa: BLE001 - 認識失敗の1フレームでループ全体を止めない
@@ -2387,7 +2391,7 @@ class AssistWorker(QtCore.QThread):
                 if self._last_next_debug_slots != blank_slots:
                     self._last_next_debug_slots = blank_slots
                     self.next_debug_ready.emit(blank_slots)
-            self.msleep(self.IDLE_SLEEP_MS)
+            self._rest(capture)
             return
 
         if self._recognition_failures.count > 0:
@@ -3089,13 +3093,13 @@ class AssistWorker(QtCore.QThread):
                 # 要求できるようになったら即座に出せるよう、毎tick試させる。
                 self._thinking_turn_key = None
                 self._needs_start_thinking = True
-                self.msleep(self.IDLE_SLEEP_MS)
+                self._rest(capture)
                 return
             self._needs_start_thinking = False
             if not self._try_restart_cold_clear():
                 # AIが壊れていて、まだ作り直せる時刻になっていない。
                 # 認識と表示は続けたいので、ここでは要求を見送るだけにする。
-                self.msleep(self.IDLE_SLEEP_MS)
+                self._rest(capture)
                 return
             try:
                 self._request_thinking(
@@ -3110,7 +3114,7 @@ class AssistWorker(QtCore.QThread):
                 )
             except COLD_CLEAR_ERRORS as exc:
                 self._handle_cold_clear_failure(exc)
-                self.msleep(self.IDLE_SLEEP_MS)
+                self._rest(capture)
                 return
 
         # 新規スポーン直後は即座に、それ以外（同じミノを操作中）は
@@ -3132,13 +3136,13 @@ class AssistWorker(QtCore.QThread):
                 self._last_valid_draw_data = None
                 self._last_draw_data_set_time = time.monotonic()
                 self.draw_data_ready.emit(None)
-            self.msleep(self.IDLE_SLEEP_MS)
+            self._rest(capture)
             return
 
         if self._cold_clear_broken:
             # 作り直しは次のsignificant_changeで試みる。壊れたまま問い合わせると
             # 1回あたり応答待ちの時間(既定5秒)を丸ごと浪費し、認識も止まる。
-            self.msleep(self.IDLE_SLEEP_MS)
+            self._rest(capture)
             return
         if self._thinking_turn_key is None:
             # まだ一度も局面を渡していない。Cold Clear 2は考える対象が無い
@@ -3147,7 +3151,7 @@ class AssistWorker(QtCore.QThread):
             # まだ読めない状況でこれが起き、「開始してから5秒程度何も
             # 表示されない」という症状になっていた
             # (ログ: 起動直後に「Cold Clear 2から5.0秒間応答がありませんでした」)。
-            self.msleep(self.IDLE_SLEEP_MS)
+            self._rest(capture)
             return
         self._last_poll_time = now
         poll_started = time.perf_counter()
@@ -3155,7 +3159,7 @@ class AssistWorker(QtCore.QThread):
             best = self.cold_clear.poll_suggestion(self._last_current_piece)
         except COLD_CLEAR_ERRORS as exc:
             self._handle_cold_clear_failure(exc)
-            self.msleep(self.IDLE_SLEEP_MS)
+            self._rest(capture)
             return
         if significant_change:
             # start_thinkingを送った直後はまだ何も計算できておらずNoneが
@@ -3169,7 +3173,7 @@ class AssistWorker(QtCore.QThread):
                     best = self.cold_clear.poll_suggestion(self._last_current_piece)
                 except COLD_CLEAR_ERRORS as exc:
                     self._handle_cold_clear_failure(exc)
-                    self.msleep(self.IDLE_SLEEP_MS)
+                    self._rest(capture)
                     return
                 retry += 1
 
@@ -3191,7 +3195,7 @@ class AssistWorker(QtCore.QThread):
                 self._sync_cc_queue(effective_hold_for_key)
             except COLD_CLEAR_ERRORS as exc:
                 self._handle_cold_clear_failure(exc)
-                self.msleep(self.IDLE_SLEEP_MS)
+                self._rest(capture)
                 return
         if self._thinking_turn_key == current_turn_key:
             self._turn_key_mismatch.reset()
@@ -3244,7 +3248,7 @@ class AssistWorker(QtCore.QThread):
                     )
                 except COLD_CLEAR_ERRORS as exc:
                     self._handle_cold_clear_failure(exc)
-                    self.msleep(self.IDLE_SLEEP_MS)
+                    self._rest(capture)
                     return
 
         self._check_opener_progress(recognition)
@@ -3330,7 +3334,7 @@ class AssistWorker(QtCore.QThread):
                     )
                 except COLD_CLEAR_ERRORS as exc:
                     self._handle_cold_clear_failure(exc)
-                    self.msleep(self.IDLE_SLEEP_MS)
+                    self._rest(capture)
                     return
         elif best is not None:
             self._invalid_suggestion.reset()
@@ -3391,7 +3395,7 @@ class AssistWorker(QtCore.QThread):
         self._record_latency("tick全体", time.perf_counter() - tick_started)
         self._report_latency_if_ready()
         if not significant_change:
-            self.msleep(self.IDLE_SLEEP_MS)
+            self._rest(capture)
 
     def _record_video_frame(self, capture: TetrisCapture) -> None:
         """画面録画(暫定機能)。キャリブレーション済みの範囲(盤面+HOLD+NEXT欄)を

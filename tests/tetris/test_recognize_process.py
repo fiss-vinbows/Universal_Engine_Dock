@@ -38,6 +38,10 @@ class TestRecognizerProcess(unittest.TestCase):
             cal = layout_calibration(GameWindow(1, "", 0, 0, 800, 450))
             result = recognizer.recognize(cal, previous_piece_hint=None)
             self.assertTrue(result is None or isinstance(result, app.RecognitionResult))
+            recognizer.wait_new_frame()  # 待った後も、依頼と返事がずれない
+            result = recognizer.recognize(cal, previous_piece_hint=None)
+            self.assertTrue(result is None or isinstance(result, app.RecognitionResult))
+            self.assertEqual(len(recognizer.timings), 2, "待っただけの分を、撮影の記録に数えた")
         finally:
             recognizer.close()
         self.assertFalse(recognizer._process.is_alive(), "子プロセスが残った")
@@ -69,6 +73,19 @@ class TestWorkerUsesChildProcess(unittest.TestCase):
         broken.close.assert_called_once()
         self.assertIsNone(worker._recognizer, "動かない子プロセスを使い続けている")
         self.assertEqual(local.call_count, 2, "子プロセスが動かない時に、このスレッドで認識していない")
+
+    def test_rests_in_the_child(self) -> None:
+        worker, capture = self._worker(), MagicMock()
+        worker._recognizer = recognizer = MagicMock()
+        worker._rest(capture)
+        recognizer.wait_new_frame.assert_called_once()
+        capture.wait_new_frame.assert_not_called()
+        # 待つ間に応答が無くなったら、遅れて届く返事を次の依頼の返事と取り違えないよう、もう使わない
+        recognizer.wait_new_frame.side_effect = TimeoutError("応答なし")
+        worker._rest(capture)
+        recognizer.close.assert_called_once()
+        worker._rest(capture)
+        capture.wait_new_frame.assert_called_once()
 
     def test_logs_the_capture_method_when_it_changes(self) -> None:
         worker = self._worker()

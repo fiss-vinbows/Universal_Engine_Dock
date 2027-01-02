@@ -92,6 +92,8 @@ struct Session {
     /// 画面の絵の写しと、その大きさ
     desktop: Option<(ID3D11Texture2D, Area)>,
     staging: Option<(ID3D11Texture2D, (u32, u32))>,
+    /// 写した新しい画面の絵の数
+    frames: u64,
 }
 
 impl Session {
@@ -106,7 +108,7 @@ impl Session {
         }
         let (device, context): (ID3D11Device, _) = (device.ok_or_else(Error::empty)?, context.ok_or_else(Error::empty)?);
         let duplication = unsafe { output.DuplicateOutput(&device)? };
-        Ok(Self { screen, device, context, duplication, desktop: None, staging: None })
+        Ok(Self { screen, device, context, duplication, desktop: None, staging: None, frames: 0 })
     }
 
     fn texture(&self, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
@@ -154,6 +156,7 @@ impl Session {
         }
         if let Some((desktop, _)) = &self.desktop {
             unsafe { self.context.CopyResource(desktop, &frame) };
+            self.frames += 1;
         }
         Ok(())
     }
@@ -202,12 +205,33 @@ impl Session {
 /// 1つのディスプレイを取る物。取れなくなった時は、次に取る時に作り直す。
 pub struct Grabber {
     session: Option<Session>,
+    frames: u64,
 }
 
 impl Grabber {
     /// area を含むディスプレイを使い始める
     pub fn open(area: &Area) -> Result<Self> {
-        Ok(Self { session: Some(Session::open(area)?) })
+        Ok(Self { session: Some(Session::open(area)?), frames: 0 })
+    }
+
+    /// 届いた新しい画面の絵の数。前に撮った時から増えていれば、画面が変わっている
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// 新しい絵が届いていれば受け取る(待たない)。撮るより軽いので、画面が変わるのを待つ時に繰り返し呼べる。
+    /// 取れなくなっていた時は失敗を返し、作り直しは次の grab に任せる。
+    pub fn update(&mut self) -> Result<()> {
+        let mut session = self.session.take().ok_or(DXGI_ERROR_ACCESS_LOST)?;
+        session.update_desktop()?;
+        self.keep(session);
+        Ok(())
+    }
+
+    /// 使い終えた session を戻し、届いた絵の数を足す
+    fn keep(&mut self, mut session: Session) {
+        self.frames += std::mem::take(&mut session.frames);
+        self.session = Some(session);
     }
 
     /// area を target(幅×高さ×3 バイト)へ書く。
@@ -229,7 +253,7 @@ impl Grabber {
             None => Session::open(area)?,
         };
         session.grab(area, rgb, target)?; // 失敗した物は捨てる
-        self.session = Some(session);
+        self.keep(session);
         Ok(())
     }
 }

@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED};
 use windows::core::Result;
 
 /// 呼び方や答えの中身を変えたら上げる(dxgi_native.py の VERSION と同じ値)
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// DLL の外へ panic を出さない(出すと UED ごと落ちる)
 fn guard(run: impl FnOnce() -> Result<()>) -> i32 {
@@ -62,6 +62,24 @@ pub unsafe extern "C" fn screen_capture_grab(
         let target = unsafe { std::slice::from_raw_parts_mut(target, width as usize * height as usize * 3) };
         grabber.grab(&Area { left, top, width, height }, rgb != 0, target)
     })
+}
+
+/// 新しい画面の絵が届いていれば受け取る(待たない)。数は screen_capture_frames で見る。
+///
+/// # Safety
+/// handle は screen_capture_open で作ってまだ閉じていない物を指すこと。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn screen_capture_update(handle: *mut Grabber) -> i32 {
+    guard(|| unsafe { handle.as_mut() }.ok_or(E_POINTER)?.update())
+}
+
+/// これまでに届いた新しい画面の絵の数。
+///
+/// # Safety
+/// handle は screen_capture_open で作ってまだ閉じていない物か null。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn screen_capture_frames(handle: *const Grabber) -> u64 {
+    unsafe { handle.as_ref() }.map_or(0, Grabber::frames)
 }
 
 /// 使い終わる。null なら何もしない。

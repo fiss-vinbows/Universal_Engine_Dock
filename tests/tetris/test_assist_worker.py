@@ -1064,9 +1064,9 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
     def test_poll_interval_suppresses_repeated_polling_for_same_piece(self) -> None:
         # POLL_INTERVAL_SEC未満の間隔で同じミノに対しpoll_suggestionを
         # 連発しないことを確認する。これは「前後2つの提案が一瞬両方見える」
-        # 実機不具合の対策として導入された制御で、IDLE_SLEEP_MSを
-        # 20ms→8msに短縮した際にもこの制御自体は独立して機能し続ける
-        # べき(IDLE_SLEEP_MSは新規スポーン検知の反応性にのみ影響し、
+        # 実機不具合の対策として導入された制御で、読み取りの間の休み(_rest)を
+        # 短くしても、この制御自体は独立して機能し続ける
+        # べき(休みの長さは新規スポーン検知の反応性にのみ影響し、
         # 同一ミノ操作中のポーリング頻度はPOLL_INTERVAL_SECだけで決まる)。
         self.cold_clear.poll_suggestion.return_value = _move("T")
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0):
