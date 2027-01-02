@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from uedock.games.tetris import recognition as app
+from uedock.games.tetris.persistence import CONFIRM_SEC
 from uedock.games.tetris.recognition import (
     _bridge_looks_like_falling_piece,
     _build_settled_board,
@@ -601,9 +602,9 @@ class TestRecognizePartialSuccess(unittest.TestCase):
         seen: list[int] = []
         real = app._stabilize_settled_grid
 
-        def spy(raw_grid, exclude_rows, prev_confirmed, prev_pending):
+        def spy(raw_grid, exclude_rows, prev_confirmed, prev_pending, now):
             seen.append(exclude_rows)
-            return real(raw_grid, exclude_rows, prev_confirmed, prev_pending)
+            return real(raw_grid, exclude_rows, prev_confirmed, prev_pending, now)
 
         detection = app.CurrentPieceDetection("T", 0, frozenset())
         with patch("uedock.games.tetris.recognition._build_settled_board", wraps=app._build_settled_board) as build:
@@ -1217,7 +1218,7 @@ class TestDebounceCoversTheWholeBoard(unittest.TestCase):
         noisy = [row[:] for row in grid]
         noisy[17][1] = None
 
-        stabilized, _pending = _stabilize_settled_grid(noisy, board_top, confirmed, None)
+        stabilized, _pending = _stabilize_settled_grid(noisy, board_top, confirmed, None, now=0.0)
 
         self.assertEqual(
             stabilized[17][1], "J", "盤面に含まれる行がデバウンスされていない"
@@ -1231,13 +1232,13 @@ class TestStabilizeSettledGrid(unittest.TestCase):
     # 盤面のセル色判定(classify_color)は毎フレーム独立してサンプリング
     # されるだけで、前後のフレームとの整合性を確認する仕組みがなかった
     # ことが原因。着地済み領域(exclude_rows以降)の各マスについて、
-    # 2tick連続で同じ新しい色が確認できて初めて確定するようにする。
+    # 同じ新しい色がCONFIRM_SEC続いて初めて確定するようにする。
 
     def test_first_call_trusts_raw_grid_as_is(self) -> None:
         # 比較対象(前回の確定値)がない初回は、生の値をそのまま信頼するしかない。
         raw = _empty_grid()
         raw[19][0] = "I"
-        confirmed, pending = _stabilize_settled_grid(raw, exclude_rows=18, previous_confirmed_grid=None, previous_pending_grid=None)
+        confirmed, pending = _stabilize_settled_grid(raw, exclude_rows=18, previous_confirmed_grid=None, previous_pending_grid=None, now=0.0)
         self.assertEqual(confirmed[19][0], "I")
         self.assertTrue(all(cell is None for row in pending for cell in row))
 
@@ -1250,11 +1251,11 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw[19][2] = "I"
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
 
         self.assertEqual(confirmed[19][2], "J")  # まだ前回の色のまま
-        self.assertEqual(pending[19][2], ("I",))  # 次tickの確認用に候補として記録
+        self.assertEqual(pending[19][2], ("I", 0.0))  # 次tickの確認用に候補として記録
 
     def test_new_block_is_adopted_without_waiting(self) -> None:
         # 実機の回帰テスト。着地したばかりのミノがデバウンスのせいで1tick
@@ -1269,7 +1270,7 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw[19][2] = "T"                     # ミノが着地して現れた
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
 
         self.assertEqual(confirmed[19][2], "T", "着地したブロックが盤面に入っていない")
@@ -1285,7 +1286,7 @@ class TestStabilizeSettledGrid(unittest.TestCase):
             raw[r][2] = "I"
 
         confirmed, _pending = _stabilize_settled_grid(
-            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
         for r in (15, 16, 17, 18):
             self.assertEqual(confirmed[r][2], "I", f"載っているIの行{r}が採用されていない")
@@ -1301,10 +1302,10 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw[12][7] = "UNKNOWN"  # 宙に浮いた1マス
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
         self.assertIsNone(confirmed[12][7], "宙に浮いた出現が即採用されている")
-        self.assertEqual(pending[12][7], ("UNKNOWN",))
+        self.assertEqual(pending[12][7], ("UNKNOWN", 0.0))
 
     def test_floating_multi_row_effect_is_not_adopted_as_a_block(self) -> None:
         # 「TETRIS」文字や閃光は数行にまたがる。
@@ -1319,11 +1320,11 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw[11][3] = "T"
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=5, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=5, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
         self.assertIsNone(confirmed[10][3], "浮いた塊の上段が即採用されている")
         self.assertIsNone(confirmed[11][3], "浮いた塊の下段が即採用されている")
-        self.assertEqual(pending[10][3], ("T",))
+        self.assertEqual(pending[10][3], ("T", 0.0))
 
     def test_overhanging_cells_of_a_locked_piece_are_adopted_with_the_piece(self) -> None:
         # 置いたJの張り出した
@@ -1340,7 +1341,7 @@ class TestStabilizeSettledGrid(unittest.TestCase):
             raw[r][c] = "J"
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
         for r, c in ((17, 0), (18, 0), (18, 1), (18, 2)):
             self.assertEqual(confirmed[r][c], "J", f"置いたJの({r},{c})が採用されていない")
@@ -1353,7 +1354,7 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         for r, c in ((18, 1), (18, 2), (19, 0), (19, 1)):
             raw[r][c] = "S"
         confirmed, _pending = _stabilize_settled_grid(
-            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=10, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
         self.assertEqual(confirmed[18][2], "S", "張り出したマスが採用されていない")
 
@@ -1368,33 +1369,33 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw = _empty_grid()  # (19,2)が空に誤読された
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
 
         self.assertEqual(confirmed[19][2], "J", "1tickの誤読で盤面に穴が空いている")
-        self.assertEqual(pending[19][2], (None,))
+        self.assertEqual(pending[19][2], (None, 0.0))
 
-        # 2tick連続で空が観測されたら、本当に消えたとみなして採用する。
+        # 空がCONFIRM_SEC続いたら、本当に消えたとみなして採用する。
         confirmed2, _ = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=pending
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=pending, now=CONFIRM_SEC
         )
         self.assertIsNone(confirmed2[19][2])
 
     def test_color_change_confirmed_twice_in_a_row_is_adopted(self) -> None:
-        # 2回連続で同じ新しい色が観測されたら、本物の変化として確定する
+        # 同じ新しい色がCONFIRM_SEC続いたら、本物の変化として確定する
         # (揺らぎを無視するあまり、本当の設置・消去まで無視してはいけない)。
         previous_confirmed = _empty_grid()
         previous_confirmed[19][2] = "J"
-        # 保留値は1要素のタプルで持つ(「保留なし」のNoneと、空マスの保留を
+        # 保留値は(値, 最初に見た時刻)のタプルで持つ(「保留なし」のNoneと、空マスの保留を
         # 区別するため。区別しないと、ブロックが空マスへ変わる誤読が
         # 2tick待たずに1tickで採用されてしまう)。
         previous_pending = _empty_grid()
-        previous_pending[19][2] = ("I",)
+        previous_pending[19][2] = ("I", 0.0)
         raw = _empty_grid()
         raw[19][2] = "I"
 
         confirmed, pending = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=previous_pending
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=previous_pending, now=CONFIRM_SEC
         )
 
         self.assertEqual(confirmed[19][2], "I")
@@ -1410,7 +1411,7 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw[5][3] = "L"  # 操作中ミノが1行動いた想定
 
         confirmed, _pending = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
 
         self.assertEqual(confirmed[5][3], "L")  # 即座に生の値が採用される
@@ -1426,7 +1427,7 @@ class TestStabilizeSettledGrid(unittest.TestCase):
         raw[19][2] = "I"
 
         confirmed, _pending = _stabilize_settled_grid(
-            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None
+            raw, exclude_rows=18, previous_confirmed_grid=previous_confirmed, previous_pending_grid=None, now=0.0
         )
 
         self.assertEqual(confirmed[19][0], "O")

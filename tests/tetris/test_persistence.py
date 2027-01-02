@@ -9,6 +9,7 @@ from tests.tetris import config_isolation  # noqa: F401
 from tests.tetris.test_assist_worker import _make_calibration, _move, _recognition
 from uedock.games.tetris.engine.opener_recovery import RecoveryGate
 from uedock.games.tetris.persistence import Persistence
+from uedock.games.tetris.recognition import _stabilize_settled_grid
 from uedock.games.tetris.worker import CONFIRM_SEC, RECOGNITION_FAILURE_RESET_SEC, AssistWorker
 
 # 1回の読み取りの間隔(秒)。Rust 版で記録なし・2026-12-30 と 2027-01-02 の実機・12月前半の実機の遅い時
@@ -114,6 +115,50 @@ class SameTimeAtAnySpeedTest(unittest.TestCase):
         self.assertEqual(self.worker._last_board_key, before)
         self._see(CONFIRM_SEC, changed)
         self.assertEqual(self.worker._last_board_key, changed.board_key)
+
+
+class CellTimeTest(unittest.TestCase):
+    """着地済みのマス1つずつの確認(recognition._stabilize_settled_grid)。"""
+
+    def _read(self, interval: float, values: list[str | None], before: str | None = "J") -> list[str | None]:
+        """左下のマスを interval 秒ごとに values と読んだ時の、確定した値の並び。"""
+        confirmed: list[list[str | None]] = [[None] * 10 for _ in range(20)]
+        confirmed[19][0] = before
+        pending = None
+        out = []
+        for i, value in enumerate(values):
+            raw: list[list[str | None]] = [[None] * 10 for _ in range(20)]
+            raw[19][0] = value
+            confirmed, pending = _stabilize_settled_grid(raw, 0, confirmed, pending, now=100.0 + i * interval)
+            out.append(confirmed[19][0])
+        return out
+
+    def test_short_flash_does_not_open_a_hole(self) -> None:
+        # 0.02秒ごとに読むと、0.03秒ほどの演出も2回続けて「空」と読める
+        self.assertEqual(self._read(0.02, [None, None, "J"]), ["J", "J", "J"])
+
+    def test_cleared_cell_is_accepted_after_the_time(self) -> None:
+        self.assertEqual(self._read(0.021, [None] * 4), ["J", "J", None, None])
+        for interval in (0.05, 0.14):  # 今までどおり、2回目の読み取りで確定する
+            with self.subTest(interval=interval):
+                self.assertEqual(self._read(interval, [None] * 2), ["J", None])
+
+    def test_color_change_follows_the_same_time(self) -> None:
+        self.assertEqual(self._read(0.021, ["I"] * 3), ["J", "J", "I"])
+
+    def test_changing_value_starts_over(self) -> None:
+        self.assertEqual(self._read(0.021, [None, "I", None, None, None]), ["J", "J", "J", "J", None])
+        self.assertEqual(self._read(0.021, [None, "J", None, None]), ["J"] * 4)
+
+    def test_new_block_on_the_floor_is_still_immediate(self) -> None:
+        self.assertEqual(self._read(0.021, ["T"], before=None), ["T"])
+
+    def test_worker_hands_the_time_of_the_reading_to_recognize(self) -> None:
+        worker = AssistWorker(_make_calibration(), MagicMock(), debug_log_path=None)
+        with patch("uedock.games.tetris.worker.time.monotonic", return_value=1234.5):
+            with patch("uedock.games.tetris.worker.recognize", return_value=None) as recognize:
+                worker._tick_once(capture=MagicMock())
+        self.assertEqual(recognize.call_args.kwargs["now"], 1234.5)
 
 
 class RecoveryGateTimeTest(unittest.TestCase):

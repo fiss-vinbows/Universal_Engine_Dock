@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+# 1回だけの読み違い(光の演出・画面が切り替わる途中)かどうかを、もう一度見て確かめる時に空ける最短の時間
+CONFIRM_SEC = 0.04
+
 
 class Persistence:
     """同じ観測が seconds 秒以上、times 回以上続いたかを数える。

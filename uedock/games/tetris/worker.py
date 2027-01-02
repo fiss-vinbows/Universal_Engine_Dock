@@ -60,7 +60,7 @@ from uedock.games.tetris.capture.window_detect import (
     save_window_size,
     title_bar_rect,
 )
-from uedock.games.tetris.persistence import Persistence
+from uedock.games.tetris.persistence import CONFIRM_SEC, Persistence
 from uedock.games.tetris.recognition import RecognitionResult, _region_bounds, recognize
 from uedock.games.tetris.assist_view import load_assist_view, worker_options
 from uedock.games.tetris.education.rules import HIDDEN_ROWS as PC_HIDDEN_ROWS
@@ -107,9 +107,6 @@ OVERLAY_MARGIN = 40
 # 認識失敗がこの秒数続いたら、手番などの認識の状態を最初からやり直す
 # (ライン消去演出等の瞬間的な失敗は許容しつつ、ポーズ画面などの継続的な失敗には対応する)
 RECOGNITION_FAILURE_RESET_SEC = 0.2
-
-# 1回だけの読み違い(光の演出・画面が切り替わる途中)かどうかを、もう一度見て確かめる時に空ける最短の時間
-CONFIRM_SEC = 0.04
 
 # Cold Clear 2との通信で起こりうる例外。応答なし(TimeoutError)、パイプ破損
 # (OSError/ValueError)、プロセス終了(RuntimeError)、不正な応答(JSON)を含む。
@@ -1903,7 +1900,7 @@ class AssistWorker(QtCore.QThread):
     # この層は、各項目の個別対策が揃う前に入れた包括的な安全網だった。
     # 現在は項目ごとに、より的確な対策が入っている:
     #   ・NEXT     : 移動量の候補比較(_estimate_next_shift)
-    #   ・盤面     : セル単位の2tickデバウンス(_stabilize_settled_grid)と
+    #   ・盤面     : マスごとの確認(_stabilize_settled_grid)と
     #                board_keyの確認(CONFIRM_SEC)
     #   ・操作ミノ : NEXT履歴からの導出と、食い違いが続いた場合の再同期
     #   ・AI結果   : 手番キーによる照合と、提案ミノの実在検証
@@ -2028,12 +2025,12 @@ class AssistWorker(QtCore.QThread):
         # (詳細はrecognize()・_bridge_looks_like_falling_pieceのコメント参照)。
         self._last_settled_top_row: int | None = None
         # 着地済みマスの色安定化用(_stabilize_settled_grid参照)。直近tickで
-        # 確定した盤面グリッドと、まだ1回しか観測されていない新しい色の
+        # 確定した盤面グリッドと、まだ確かめている途中の新しい色の
         # 候補(pending)。次tickのrecognize()へヒントとして渡し続けることで、
-        # 「1枚の画像だけで色を即断せず、2tick連続で同じ新しい色が確認
-        # できて初めて確定する」を実現する。
+        # 「1枚の画像だけで色を即断せず、同じ新しい色がCONFIRM_SEC
+        # 続いて初めて確定する」を実現する。
         self._last_confirmed_grid: list[list[str | None]] | None = None
-        self._last_pending_grid: list[list[str | None]] | None = None
+        self._last_pending_grid: list[list[tuple[str | None, float] | None]] | None = None
         # 認識結果全体の安定化用(_stabilize_recognition参照)。直近tickで
         # 観測されている(current_piece, hold_piece, next_queue, board_key)の
         # 組と、それが何tick連続で観測され続けているか。
@@ -2268,6 +2265,7 @@ class AssistWorker(QtCore.QThread):
                 previous_settled_top_row_hint=self._last_settled_top_row,
                 previous_confirmed_grid_hint=self._last_confirmed_grid,
                 previous_pending_grid_hint=self._last_pending_grid,
+                now=self._tick_at,
                 rise_references_hint=(self._last_board_key, self._predicted_board_key),
             )
             recognition = None
@@ -2776,7 +2774,7 @@ class AssistWorker(QtCore.QThread):
         )
         # ライン消去では、行が消えるのと同じ
         # フレームで次のミノがスポーンする。一方、着地済みマスの「ブロック→空」
-        # は2tick連続の観測を要求するため、スポーン検知のtickではAIへ渡す
+        # は同じ観測が続くこと(CONFIRM_SEC)を要求するため、スポーン検知のtickではAIへ渡す
         # 盤面に消えたはずの行がまだ残っている。その盤面で要求すると、
         # 消えた行の上に提案が出て「空中に提示」されるか、行が消えた後の
         # 盤面で物理的に成立せず黙って捨てられ「何も提示されない」まま

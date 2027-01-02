@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import colorsys
 import statistics
+import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from typing import NamedTuple
 from uedock.capture.screen_capture import CaptureRegion, ScreenCapture
 from uedock.games.tetris.capture.calibrate import CalibrationResult
 from uedock.games.tetris.engine.board_state import BoardState
+from uedock.games.tetris.persistence import CONFIRM_SEC
 from uedock.games.tetris.vision.board_reader import RGB, read_board_grid_with_samples
 from uedock.games.tetris.vision.next_hold_reader import read_patch, read_piece_from_patch
 from uedock.games.tetris.vision.piece_colors import ALL_PIECE_NAMES, I_J_VALUE_THRESHOLD
@@ -457,14 +459,17 @@ def _stabilize_settled_grid(
     raw_grid: list[list[str | None]],
     exclude_rows: int,
     previous_confirmed_grid: list[list[str | None]] | None,
-    previous_pending_grid: list[list[str | None]] | None,
-) -> tuple[list[list[str | None]], list[list[str | None]]]:
+    previous_pending_grid: list[list[tuple[str | None, float] | None]] | None,
+    now: float,
+) -> tuple[list[list[str | None]], list[list[tuple[str | None, float] | None]]]:
     """着地済み領域(exclude_rows以降)の各マスの変化を、方向によって扱いを変えて確定する。
 
     ・空 → ブロック : 待たずに即座に採用する(真下に支えがある場合。
-                       宙に浮いた出現は光の粒等のノイズなので2tick待つ)
-    ・ブロック → 空 : 2tick連続で同じ観測を要求する
-    ・ブロック → 別のブロック : 2tick連続で同じ観測を要求する
+                       宙に浮いた出現は光の粒等のノイズなので確かめる)
+    ・ブロック → 空、ブロック → 別のブロック : 同じ観測がCONFIRM_SEC続くまで待つ
+
+    以前は「2回続けて同じ」で確定していたが、読み取りが速くなると、同じ演出を2回見ただけで確定してしまう。
+    now は今の読み取りの時刻(秒)で、最初に見た時刻を保留の値と一緒に次の読み取りへ渡す。
 
     誤りの害が非対称であることに基づく。「無いブロックがある」と誤っても
     AIは別の場所へ置くだけだが、「あるブロックが無い」と誤ると必ずその
@@ -493,7 +498,7 @@ def _stabilize_settled_grid(
         return raw_grid, [[None] * cols for _ in range(rows)]
 
     confirmed = [row[:] for row in raw_grid]
-    next_pending: list[list[tuple[str | None] | None]] = [[None] * cols for _ in range(rows)]
+    next_pending: list[list[tuple[str | None, float] | None]] = [[None] * cols for _ in range(rows)]
     for c in range(cols):
         # 下から上へ処理する。「支え」の判定(下記)で、同じtickに支えありとして
         # 採用したばかりの真下のマス(confirmed[r+1][c])を参照するため。
@@ -524,7 +529,7 @@ def _stabilize_settled_grid(
                 # ので確定待ちが途切れず、スポーン時の要求が盤面信頼の
                 # タイムアウト(0.3秒)まで止まっていた(約2分で66回)。着地した
                 # ミノやおじゃまは必ず床か既存ブロックの上に載っているので、
-                # 真下が空いている出現だけを2tick待たせても取りこぼさない。
+                # 真下が空いている出現だけを待たせても取りこぼさない。
                 # 支えは「確定済みのマス」(前回の確定値)か床に限る。生の値だけを
                 # 支えにすると、ライン消去の「TETRIS」文字や閃光のように数行に
                 # またがるエフェクトが、下の行を上の行の支えにして塊ごと即採用
@@ -541,21 +546,21 @@ def _stabilize_settled_grid(
                     confirmed[r][c] = raw
                     continue
             prev_pending = previous_pending_grid[r][c] if previous_pending_grid is not None else None
-            # 【保留値は1要素のタプルで包む】
+            # 【保留値は(値, 最初に見た時刻)のタプルで包む】
             # 以前は保留値をそのまま入れ、「保留なし」もNoneで表していた。
             # 空マスもNoneなので、ブロックが空マスへ変わる誤読では
             # 「保留なし(None) == 観測値(None)」が成立してしまい、2tick待たずに
             # 1tickで即座に採用されていた。盤面に一瞬の穴が空き、そこへ
             # 重なる配置がAIから提案される「干渉」の直接原因になっていた。
-            # 包んでおけば、空マスの保留は(None,)、保留なしはNoneとなり
+            # 包んでおけば、空マスの保留は(None, 時刻)、保留なしはNoneとなり
             # 区別できる。
-            if prev_pending == (raw,):
-                # 2tick連続で同じ新しい値が観測されたので確定する。
-                confirmed[r][c] = raw
+            since = prev_pending[1] if prev_pending is not None and prev_pending[0] == raw else now
+            if now - since >= CONFIRM_SEC:
+                confirmed[r][c] = raw  # 同じ新しい値が続いたので確定する
             else:
-                # 初めて確定値と異なる値が来た。まだ確定させず前回の値を維持する。
+                # 確かめている途中。まだ確定させず前回の値を維持する。
                 confirmed[r][c] = prev_confirmed
-                next_pending[r][c] = (raw,)
+                next_pending[r][c] = (raw, since)
 
     # 【出現の塊をまとめて採用する後処理】上で採用した(支えのある)出現に
     # 4近傍で連結している「まだ保留中の出現」は、同じミノの一部なので
@@ -626,10 +631,10 @@ class RecognitionResult:
     # デバウンス適用前の生のsettled_top_row。呼び出し側(AssistWorker)が
     # 次tickへ渡す信頼値を更新するかどうかの判定に使う。
     raw_settled_top_row: int
-    # 着地済み領域で、まだ1回しか観測されていない新しい色の候補
+    # 着地済み領域で、まだ確かめている途中の新しい値と、それを最初に見た時刻
     # (_stabilize_settled_grid参照)。次tickにそのままヒントとして渡すことで、
-    # 2tick連続で同じ新しい色が確認できた時だけ確定させるデバウンスを実現する。
-    pending_grid: list[list[str | None]]
+    # 同じ値がCONFIRM_SEC続いた時だけ確定させる。
+    pending_grid: list[list[tuple[str | None, float] | None]]
     # デバウンス済みの着地済み盤面(載っている操作ミノを重ねる前)。呼び出し側が
     # 次tickのprevious_confirmed_grid_hintに使う。boardは AI入力用にこれへ
     # 載っているミノを重ねたもの(recognize参照)。
@@ -645,8 +650,9 @@ def recognize(
     previous_piece_hint: str | None = None,
     previous_settled_top_row_hint: int | None = None,
     previous_confirmed_grid_hint: list[list[str | None]] | None = None,
-    previous_pending_grid_hint: list[list[str | None]] | None = None,
+    previous_pending_grid_hint: list[list[tuple[str | None, float] | None]] | None = None,
     rise_references_hint: Sequence[tuple[tuple[str | None, ...], ...] | None] = (),
+    now: float | None = None,
 ) -> RecognitionResult | None:
     """1フレーム分のキャプチャ→盤面認識を行う。操作中ピースが検出できない場合はNone。
 
@@ -674,16 +680,19 @@ def recognize(
 
     previous_confirmed_grid_hint, previous_pending_grid_hint:
     _stabilize_settled_grid参照。着地済み領域の色判定を1枚の画像だけで
-    即断せず、2tick連続で同じ新しい色が確認できて初めて確定するための
+    即断せず、同じ新しい色がCONFIRM_SEC続いて初めて確定するための
     状態。呼び出し側(AssistWorker)が前回のRecognitionResult.board.gridと
     pending_gridをそのまま次tickへ渡し続ける。previous_confirmed_gridは
     board_reader.read_board_grid_with_samplesにもそのまま渡され、光
     エフェクトで一時的にテンプレート不一致になったセルを直前の確定値で
     救済するためにも使われる(board_reader._classify_as_garbage_or_empty参照)。
 
-    rise_references_hint: せり上がりを探す時に、直前の確定値のほかに基準とする盤面(2tick続けて同じだった
+    rise_references_hint: せり上がりを探す時に、直前の確定値のほかに基準とする盤面(しばらく同じだった
     盤面と、ライン消去の直後に予測した盤面)。演出で直前の確定値が新旧の混ざった盤面になっていても、
     これを基準にすればせり上がりを見つけられる。
+
+    now: この読み取りの時刻(秒。time.monotonic() と同じもの)。省くと今の時刻を使う。録画を読む時は、
+    録画の中の時刻を渡す(渡さないと、マスの確認が実際の処理の速さで進む)。
     """
     board_w = calibration.board_width
     board_h = calibration.board_height
@@ -811,13 +820,14 @@ def recognize(
         _drop_cells_not_connected_to(board.grid, effective_settled_top_row)
     # 【デバウンスの範囲は盤面の範囲と必ず一致させる】
     # 以前はここに保守的な値(effective_settled_top_row)を渡していたため、
-    # 盤面には含まれるのにセル単位の2tickデバウンスが掛からない行が生じて
+    # 盤面には含まれるのにマスごとの確認が掛からない行が生じて
     # いた。それは積みの上端という最もノイズが多い領域であり、そこの一瞬の
     # 誤読がそのままAIへ渡って、既存ブロックと重なる提案(干渉)の原因に
     # なっていた。包括的な安定化(_stabilize_recognition)を通り抜けるように
     # した際に表面化した。
     board.grid, pending_grid = _stabilize_settled_grid(
-        board.grid, board_top_row, previous_confirmed_grid_hint, previous_pending_grid_hint
+        board.grid, board_top_row, previous_confirmed_grid_hint, previous_pending_grid_hint,
+        now=time.monotonic() if now is None else now,
     )
     board_key = tuple(tuple(row) for row in board.grid)
     # 呼び出し側が次tickのデバウンスのヒントに使う「確定した着地済み盤面」。

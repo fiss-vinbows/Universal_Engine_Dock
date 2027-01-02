@@ -64,11 +64,11 @@ def _recognition(
     board = BoardState()
     for r, c in filled_cells:
         board.grid[r][c] = "X"
-    pending_grid: list[list[tuple[str | None] | None]] = [[None] * board.width for _ in range(board.height)]
+    pending_grid: list[list[tuple[str | None, float] | None]] = [[None] * board.width for _ in range(board.height)]
     for r, c in pending_cells:
-        pending_grid[r][c] = (None,)  # 「空」への変化を1回観測した保留状態
+        pending_grid[r][c] = (None, 0.0)  # 「空」への変化を確かめている保留状態
     for r, c in pending_color_cells:
-        pending_grid[r][c] = ("O",)  # 別の色への変化を1回観測した保留状態(占有は不変)
+        pending_grid[r][c] = ("O", 0.0)  # 別の色への変化を確かめている保留状態(占有は不変)
     if next_slots_raw is None:
         # next_queueをそのまま5枠(欠番はNone)に展開する。認識失敗枠を
         # 意図的に挟みたいテストはnext_slots_rawを明示的に渡すこと。
