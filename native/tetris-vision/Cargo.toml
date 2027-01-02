@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-description = "テトリスの画面の読み取り(盤面のマスの種類・HOLD・NEXT)。Universal Engine Dock の Python 版と同じ答えを返す"
+description = "テトリスの画面の読み取り(盤面・操作中のミノ・HOLD・NEXT)。Universal Engine Dock の Python 版と同じ答えを返す"
 
 [lib]
 name = "tetris_vision"

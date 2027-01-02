@@ -30,6 +30,14 @@ impl Image {
         [0, 1, 2].map(|c| unsafe { *self.data.offset(at + c * self.strides[2]) })
     }
 
+    /// 中の長方形。はみ出した分は切る。何も残らなければ None
+    pub fn crop(&self, top: usize, left: usize, height: usize, width: usize) -> Option<Image> {
+        let (height, width) = (height.min(self.height.checked_sub(top)?), width.min(self.width.checked_sub(left)?));
+        let at = top as isize * self.strides[0] + left as isize * self.strides[1];
+        // 残った範囲は、元の画像の中にある
+        (height > 0 && width > 0).then(|| Image { data: unsafe { self.data.offset(at) }, strides: self.strides, width, height })
+    }
+
     /// 長方形を写し取る
     pub fn patch(&self, top: usize, left: usize, height: usize, width: usize) -> Patch {
         let mut patch = Patch::new(height, width);

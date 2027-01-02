@@ -177,7 +177,7 @@ The following data is not in the repository. The other features work without it.
 - `native/pc-search/` — Tetris searches written in Rust: perfect clears, REN (combos), stacking and input sequences (used by the Tetris simulator and assist mode)
 - `native/puyo-chain/` — Puyo chain score calculation written in Rust (replaying a board and working out the unseen 13th row), and tracking of the board, turns and chains
 - `native/puyo-vision/` — Puyo screen reading written in Rust (cell colors, next pairs, pending garbage and score digits)
-- `native/tetris-vision/` — Tetris screen reading written in Rust (board cells, hold and next pieces)
+- `native/tetris-vision/` — Tetris screen reading written in Rust (board, current piece, hold and next pieces)
 - `native/screen-capture/` — screen capture written in Rust (DXGI Desktop Duplication; used by Tetris screen reading)
 - `tools/build_exe.py` — builds the release (usage at the top of the file)
 

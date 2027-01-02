@@ -43,6 +43,8 @@ from uedock.games.tetris.worker import (
 from uedock.games.tetris.engine.piece_defs import PIECE_ROTATION_STATES
 from uedock.games.tetris.vision.piece_colors import PIECE_COLORS, RGB
 
+from tests.tetris.test_vision_native import in_python
+
 BOARD_COLS = 10
 BOARD_ROWS = 20
 
@@ -610,7 +612,8 @@ class TestRecognizePartialSuccess(unittest.TestCase):
         with patch("uedock.games.tetris.recognition._build_settled_board", wraps=app._build_settled_board) as build:
             with patch("uedock.games.tetris.recognition._stabilize_settled_grid", side_effect=spy):
                 with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=detection):
-                    recognize(calibration, capture)
+                    with in_python():
+                        recognize(calibration, capture)
 
         self.assertTrue(seen, "安定化が呼ばれていない")
         used_for_board = build.call_args.kwargs["exclude_rows"]
@@ -627,7 +630,7 @@ class TestRecognizePartialSuccess(unittest.TestCase):
         capture.grab.return_value = img
         samples = _empty_samples()
         with patch("uedock.games.tetris.recognition.read_board_grid_with_samples", return_value=(grid, samples)):
-            with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=detection):
+            with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=detection), in_python():
                 return recognize(calibration, capture)
 
     def test_piece_resting_on_the_stack_is_kept_in_the_settled_board(self) -> None:
@@ -708,7 +711,7 @@ class TestRecognizePartialSuccess(unittest.TestCase):
         img[(BOARD_ROWS - 1) * 10 :, :] = 200
         capture.grab.return_value = img
 
-        with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=None):
+        with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=None), in_python():
             result = recognize(calibration, capture)
 
         self.assertIsNotNone(result, "操作ミノが読めないだけで全体を失敗にしている")
@@ -866,7 +869,7 @@ class TestRecognizeGarbageRise(unittest.TestCase):
         )
         capture = MagicMock()
         capture.grab.return_value = np.zeros((BOARD_ROWS * 10, BOARD_COLS * 10, 3), dtype=np.uint8)
-        with patch("uedock.games.tetris.recognition.read_board_grid_with_samples", return_value=(grid, _empty_samples())):
+        with patch("uedock.games.tetris.recognition.read_board_grid_with_samples", return_value=(grid, _empty_samples())), in_python():
             return recognize(
                 calibration,
                 capture,

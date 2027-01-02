@@ -1,8 +1,11 @@
 """テトリスの画面の読み取り(1枚の画面 → 盤面・操作中のミノ・HOLD・NEXT)。
 
 支援モードの観測ループ(worker.py)と、撮影と読み取りだけをする子プロセス(recognize_process.py)が recognize() を使う。
-画面の部品(PySide6)は読み込まない。画素の計算は vision/ にあり、ここは読んだマスの並びから、置かれたブロックと
-操作中のミノを見分ける。何回分もの読み取りを比べる判断(固定の検出・ライン消去の予測など)は worker.py にある。
+画面の部品(PySide6)は読み込まない。何回分もの読み取りを比べる判断(固定の検出・ライン消去の予測など)は worker.py にある。
+
+読み取りは、Rust 製の tetris_vision.dll(native/tetris-vision/。窓口は vision/vision_native.py)で行う。ここにある Python 版は、
+DLL が使えない時の代わりと、突き合わせの基準。規則を変える時は両方を変える(tests/tetris/test_recognize_native.py)。
+Python 版の画素の計算は vision/ にあり、ここは読んだマスの並びから、置かれたブロックと操作中のミノを見分ける。
 """
 
 from __future__ import annotations
@@ -16,11 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
+
 from uedock.capture.screen_capture import CaptureRegion
 from uedock.capture.tetris_capture import TetrisCapture
 from uedock.games.tetris.capture.calibrate import CalibrationResult
 from uedock.games.tetris.engine.board_state import BoardState
 from uedock.games.tetris.persistence import CONFIRM_SEC
+from uedock.games.tetris.vision import vision_native
 from uedock.games.tetris.vision.board_reader import RGB, read_board_grid_with_samples
 from uedock.games.tetris.vision.next_hold_reader import read_patch, read_piece_from_patch
 from uedock.games.tetris.vision.piece_colors import ALL_PIECE_NAMES, I_J_VALUE_THRESHOLD
@@ -273,8 +279,9 @@ def _infer_current_piece(
                 # 形状が一致しなかった(4マス揃っているのに未知の形、通常は
                 # 認識ノイズで実際は他のブロックと誤結合している等)場合や、
                 # 3マスしか見えない場合は、色の多数決にフォールバックする。
+                # 同じ数の時は、上の行・左の列のマスの色にする。
                 colors = Counter(
-                    grid[rr][cc] for rr, cc in component if grid[rr][cc] in ALL_PIECE_NAMES
+                    grid[rr][cc] for rr, cc in sorted(component) if grid[rr][cc] in ALL_PIECE_NAMES
                 )
                 if colors:
                     best_color = colors.most_common(1)[0][0]
@@ -695,40 +702,101 @@ def recognize(
     now: この読み取りの時刻(秒。time.monotonic() と同じもの)。省くと今の時刻を使う。録画を読む時は、
     録画の中の時刻を渡す(渡さないと、マスの確認が実際の処理の速さで進む)。
     """
-    board_w = calibration.board_width
-    board_h = calibration.board_height
-    board_region = CaptureRegion(calibration.board_origin_x, calibration.board_origin_y, board_w, board_h)
-    hold_region = CaptureRegion(*calibration.hold_rect)
-
     # 盤面・ホールド・ネクスト5枠を個別にgrab()すると、mssの呼び出し回数分
     # オーバーヘッドが積み重なる（実測で7回個別=約72ms、全体を1回にまとめると
     # 約20msと3.6倍の差があった）。全部を含む最小矩形を1回だけキャプチャし、
-    # 各領域はnumpyのスライスで切り出す方が大幅に高速。
+    # 各領域はその中から切り出す方が大幅に高速。
     min_x, min_y, max_x, max_y = _region_bounds(calibration)
     full_img = capture.grab(CaptureRegion(min_x, min_y, max_x - min_x, max_y - min_y))
-
-    def _crop(region: CaptureRegion):
-        x0 = region.left - min_x
-        y0 = region.top - min_y
-        return full_img[y0 : y0 + region.height, x0 : x0 + region.width]
-
-    board_img = _crop(board_region)
-    hold_img = _crop(hold_region)
-    next_imgs = [_crop(CaptureRegion(*rect)) for rect in calibration.next_rects]
-
+    board_rect, hold_rect, *next_rects = [
+        (x - min_x, y - min_y, w, h)
+        for x, y, w, h in (
+            (calibration.board_origin_x, calibration.board_origin_y, calibration.board_width, calibration.board_height),
+            calibration.hold_rect,
+            *calibration.next_rects,
+        )
+    ]
     if debug_save_dir is not None:
-        import cv2
+        _save_debug_images(debug_save_dir, full_img, board_rect, hold_rect, next_rects)
+    if now is None:
+        now = time.monotonic()
 
-        debug_save_dir.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(debug_save_dir / "board.png"), board_img[:, :, ::-1])
-        cv2.imwrite(str(debug_save_dir / "hold.png"), hold_img[:, :, ::-1])
-        for i, img in enumerate(next_imgs):
-            cv2.imwrite(str(debug_save_dir / f"next{i}.png"), img[:, :, ::-1])
+    try:
+        found = vision_native.read_screen(
+            full_img, board_rect, hold_rect, next_rects, calibration.board_cols, calibration.board_rows, now,
+            piece=previous_piece_hint,
+            settled_top_row=previous_settled_top_row_hint,
+            confirmed_grid=previous_confirmed_grid_hint,
+            pending_grid=previous_pending_grid_hint,
+            rise_references=rise_references_hint,
+        )
+    except vision_native.CannotRead:
+        return _recognize_in_python(
+            full_img, board_rect, hold_rect, next_rects, calibration.board_cols, calibration.board_rows, now,
+            previous_piece_hint=previous_piece_hint,
+            previous_settled_top_row_hint=previous_settled_top_row_hint,
+            previous_confirmed_grid_hint=previous_confirmed_grid_hint,
+            previous_pending_grid_hint=previous_pending_grid_hint,
+            rise_references_hint=rise_references_hint,
+        )
+    if found is None:
+        return None
+    return RecognitionResult(
+        current_piece=found.current_piece,
+        current_piece_min_row=found.current_piece_min_row,
+        hold_piece=found.hold_piece,
+        hold_known=found.hold_known,
+        next_queue=tuple(piece for piece in found.next_slots if piece is not None),
+        next_slots_raw=found.next_slots,
+        board=BoardState(calibration.board_cols, calibration.board_rows, found.board),
+        board_key=tuple(map(tuple, found.confirmed_grid)),
+        settled_top_row=found.settled_top_row,
+        raw_settled_top_row=found.raw_settled_top_row,
+        pending_grid=found.pending_grid,
+        confirmed_grid=found.confirmed_grid,
+        garbage_rise=found.garbage_rise,
+    )
 
+
+def _crop(image: np.ndarray, rect: vision_native.Rect) -> np.ndarray:
+    x, y, width, height = rect
+    return image[y : y + height, x : x + width]
+
+
+def _save_debug_images(
+    folder: Path,
+    image: np.ndarray,
+    board_rect: vision_native.Rect,
+    hold_rect: vision_native.Rect,
+    next_rects: Sequence[vision_native.Rect],
+) -> None:
+    import cv2
+
+    folder.mkdir(parents=True, exist_ok=True)
+    named = {"board": board_rect, "hold": hold_rect, **{f"next{i}": rect for i, rect in enumerate(next_rects)}}
+    for name, rect in named.items():
+        cv2.imwrite(str(folder / f"{name}.png"), _crop(image, rect)[:, :, ::-1])
+
+
+def _recognize_in_python(
+    image: np.ndarray,
+    board_rect: vision_native.Rect,
+    hold_rect: vision_native.Rect,
+    next_rects: Sequence[vision_native.Rect],
+    cols: int,
+    rows: int,
+    now: float,
+    previous_piece_hint: str | None,
+    previous_settled_top_row_hint: int | None,
+    previous_confirmed_grid_hint: list[list[str | None]] | None,
+    previous_pending_grid_hint: list[list[tuple[str | None, float] | None]] | None,
+    rise_references_hint: Sequence[tuple[tuple[str | None, ...], ...] | None],
+) -> RecognitionResult | None:
+    """撮った画面1枚を Python で読む(vision_native.read_screen と同じ規則。ヒントの意味は recognize 参照)。"""
     grid, samples = read_board_grid_with_samples(
-        board_img,
-        cols=calibration.board_cols,
-        rows=calibration.board_rows,
+        _crop(image, board_rect),
+        cols=cols,
+        rows=rows,
         previous_grid_hint=previous_confirmed_grid_hint,
     )
     # おじゃまのせり上がりでは全行が一度にずれる。マスごとの確定待ちに任せると、新旧の混ざった盤面が
@@ -778,13 +846,13 @@ def recognize(
         grid, samples, previous_piece_hint=previous_piece_hint, search_limit=effective_settled_top_row
     )
 
-    hold_reading = read_patch(hold_img)
+    hold_reading = read_patch(_crop(image, hold_rect))
     hold_piece = hold_reading.piece if hold_reading.piece in ALL_PIECE_NAMES else None
     # 「空欄」と「読めなかった」を区別する。読めなかっただけの状態を空欄と
     # 解釈すると、空HOLDへの初回格納(固定なしでNEXTを消費する)と取り違え、
     # 固定の検出を誤る(有識者資料[035])。
     hold_known = hold_piece is not None or hold_reading.is_empty
-    next_pieces_raw = [read_piece_from_patch(img) for img in next_imgs]
+    next_pieces_raw = [read_piece_from_patch(_crop(image, rect)) for rect in next_rects]
     next_queue = tuple(p for p in next_pieces_raw if p in ALL_PIECE_NAMES)
     # next_queueは認識失敗枠を詰めて除外するため、位置情報を保った生の
     # 5枠版も別途保持する(next_slots_rawのdocstring参照)。
@@ -798,9 +866,7 @@ def recognize(
         # そのセルだけを個別に取り除く。行単位で切り落とす旧方式と違い、
         # 同じ行にある実在のブロックを巻き添えにしない。
         board_top_row = settled_board_top_row
-        board = _build_settled_board(
-            grid, calibration.board_cols, calibration.board_rows, exclude_rows=board_top_row
-        )
+        board = _build_settled_board(grid, cols, rows, exclude_rows=board_top_row)
         for r, c in inferred.cells:
             if r >= board_top_row:
                 board.grid[r][c] = None
@@ -815,9 +881,7 @@ def recognize(
         # ブロック(か積みに載っている操作ミノ)であり、宙に浮いた操作ミノ
         # だけが切り落とされる。
         board_top_row = settled_board_top_row
-        board = _build_settled_board(
-            grid, calibration.board_cols, calibration.board_rows, exclude_rows=board_top_row
-        )
+        board = _build_settled_board(grid, cols, rows, exclude_rows=board_top_row)
         _drop_cells_not_connected_to(board.grid, effective_settled_top_row)
     # 【デバウンスの範囲は盤面の範囲と必ず一致させる】
     # 以前はここに保守的な値(effective_settled_top_row)を渡していたため、
@@ -827,8 +891,7 @@ def recognize(
     # なっていた。包括的な安定化(_stabilize_recognition)を通り抜けるように
     # した際に表面化した。
     board.grid, pending_grid = _stabilize_settled_grid(
-        board.grid, board_top_row, previous_confirmed_grid_hint, previous_pending_grid_hint,
-        now=time.monotonic() if now is None else now,
+        board.grid, board_top_row, previous_confirmed_grid_hint, previous_pending_grid_hint, now=now
     )
     board_key = tuple(tuple(row) for row in board.grid)
     # 呼び出し側が次tickのデバウンスのヒントに使う「確定した着地済み盤面」。
