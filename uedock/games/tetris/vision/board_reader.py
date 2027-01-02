@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from uedock.games.tetris.vision import vision_native
 from uedock.games.tetris.vision.piece_colors import RGB
 from uedock.games.tetris.vision.template_matcher import channel_max_min, get_templates, match_cell_templates
 
@@ -79,7 +80,12 @@ def read_board_grid_with_samples(
     していたgrid(呼び出し側のRecognitionResult.board.grid)。彩度は高い
     ものの7色のどのテンプレートにも一致しなかった曖昧なセルで、直前に
     実際にミノが確定していた場合、空扱いにせず直前の判定を維持するために使う。
+
+    Rust 版(vision_native.py)が使えればそれで読む。下の Python 版は、使えない時の代わりと、突き合わせの基準。
     """
+    found = vision_native.read_board(board_image, cols, rows, previous_grid_hint)
+    if found is not None:
+        return found
     templates = get_templates()
     grid: list[list[str | None]] = [[None] * cols for _ in range(rows)]
     samples: list[list[RGB]] = [[RGB(0, 0, 0)] * cols for _ in range(rows)]

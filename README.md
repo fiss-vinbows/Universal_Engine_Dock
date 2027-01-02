@@ -162,6 +162,7 @@ venv\Scripts\pip install -r requirements.txt
   cargo build --release --manifest-path native/pc-search/Cargo.toml
   cargo build --release --manifest-path native/puyo-chain/Cargo.toml
   cargo build --release --manifest-path native/puyo-vision/Cargo.toml
+  cargo build --release --manifest-path native/tetris-vision/Cargo.toml
   ```
 
 ## 構成
@@ -176,6 +177,7 @@ venv\Scripts\pip install -r requirements.txt
 - `native/pc-search/` — Rust 製の、テトリスの探索(パフェ・REN・積み方・操作手順。テトリスのシミュレーターと支援モードが使う)
 - `native/puyo-chain/` — Rust 製の、ぷよの連鎖の点数計算(盤面からの再現と、見えない13段目の逆算)と、盤面・手番・連鎖の追跡
 - `native/puyo-vision/` — Rust 製の、ぷよの画面の読み取り(マスの色・ネクスト・予告おじゃま・点数の数字)
+- `native/tetris-vision/` — Rust 製の、テトリスの画面の読み取り(盤面のマスの種類・HOLD・NEXT)
 - `tools/build_exe.py` — 配布物の作成(使い方はファイルの先頭)
 
 ## ライセンスと出典

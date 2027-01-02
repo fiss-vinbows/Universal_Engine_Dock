@@ -18,24 +18,26 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from uedock.games.tetris import worker as app
-from uedock.games.tetris.worker import (
+from uedock.games.tetris import recognition as app
+from uedock.games.tetris.recognition import (
     _bridge_looks_like_falling_piece,
     _build_settled_board,
     _connected_component,
     _infer_current_piece,
     _is_next_queue_impossible,
-    _is_plausible_board_transition,
-    _detect_garbage_rise,
-    _detect_lock,
-    _estimate_next_shift,
     _falling_piece_search_limit,
     _find_rise_in_grid,
-    _exclude_window_from_screen_capture,
     _resolve_i_j,
     _settled_top_row,
     _stabilize_settled_grid,
     recognize,
+)
+from uedock.games.tetris.worker import (
+    _is_plausible_board_transition,
+    _detect_garbage_rise,
+    _detect_lock,
+    _estimate_next_shift,
+    _exclude_window_from_screen_capture,
 )
 from uedock.games.tetris.engine.piece_defs import PIECE_ROTATION_STATES
 from uedock.games.tetris.vision.piece_colors import PIECE_COLORS, RGB
@@ -604,9 +606,9 @@ class TestRecognizePartialSuccess(unittest.TestCase):
             return real(raw_grid, exclude_rows, prev_confirmed, prev_pending)
 
         detection = app.CurrentPieceDetection("T", 0, frozenset())
-        with patch("uedock.games.tetris.worker._build_settled_board", wraps=app._build_settled_board) as build:
-            with patch("uedock.games.tetris.worker._stabilize_settled_grid", side_effect=spy):
-                with patch("uedock.games.tetris.worker._infer_current_piece", return_value=detection):
+        with patch("uedock.games.tetris.recognition._build_settled_board", wraps=app._build_settled_board) as build:
+            with patch("uedock.games.tetris.recognition._stabilize_settled_grid", side_effect=spy):
+                with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=detection):
                     recognize(calibration, capture)
 
         self.assertTrue(seen, "安定化が呼ばれていない")
@@ -623,8 +625,8 @@ class TestRecognizePartialSuccess(unittest.TestCase):
         img[(BOARD_ROWS - 1) * 10 :, :] = 200  # 暗転判定を避けるため盤面を空にしない
         capture.grab.return_value = img
         samples = _empty_samples()
-        with patch("uedock.games.tetris.worker.read_board_grid_with_samples", return_value=(grid, samples)):
-            with patch("uedock.games.tetris.worker._infer_current_piece", return_value=detection):
+        with patch("uedock.games.tetris.recognition.read_board_grid_with_samples", return_value=(grid, samples)):
+            with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=detection):
                 return recognize(calibration, capture)
 
     def test_piece_resting_on_the_stack_is_kept_in_the_settled_board(self) -> None:
@@ -705,7 +707,7 @@ class TestRecognizePartialSuccess(unittest.TestCase):
         img[(BOARD_ROWS - 1) * 10 :, :] = 200
         capture.grab.return_value = img
 
-        with patch("uedock.games.tetris.worker._infer_current_piece", return_value=None):
+        with patch("uedock.games.tetris.recognition._infer_current_piece", return_value=None):
             result = recognize(calibration, capture)
 
         self.assertIsNotNone(result, "操作ミノが読めないだけで全体を失敗にしている")
@@ -863,7 +865,7 @@ class TestRecognizeGarbageRise(unittest.TestCase):
         )
         capture = MagicMock()
         capture.grab.return_value = np.zeros((BOARD_ROWS * 10, BOARD_COLS * 10, 3), dtype=np.uint8)
-        with patch("uedock.games.tetris.worker.read_board_grid_with_samples", return_value=(grid, _empty_samples())):
+        with patch("uedock.games.tetris.recognition.read_board_grid_with_samples", return_value=(grid, _empty_samples())):
             return recognize(
                 calibration,
                 capture,

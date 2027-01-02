@@ -29,6 +29,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from uedock.games.tetris.vision import vision_native
 from uedock.games.tetris.vision.template_matcher import dominant_body_color, get_template_representative_colors
 
 # HOLD欄には、ホールド可能な状態を示すオレンジ色の縁取り枠が常時表示されて
@@ -62,7 +63,10 @@ class PatchReading(NamedTuple):
 
 
 def read_patch(patch_image: np.ndarray) -> PatchReading:
-    """HOLD欄/NEXT欄1枠分のRGB画像を読み、種類・空欄・不明を区別して返す。"""
+    """HOLD欄/NEXT欄1枠分のRGB画像を読み、種類・空欄・不明を区別して返す。Rust 版(vision_native.py)が使えればそれで読む。"""
+    found = vision_native.read_slot(patch_image)
+    if found is not None:
+        return PatchReading(*found)
     h, w = patch_image.shape[0], patch_image.shape[1]
     margin_y = int(h * _FRAME_MARGIN_RATIO)
     margin_x = int(w * _FRAME_MARGIN_RATIO)

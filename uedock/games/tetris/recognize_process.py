@@ -16,14 +16,14 @@ import multiprocessing
 import time
 from typing import Any
 
-# 子プロセスの起動(uedock.games.tetris.worker の読み込みに1〜2秒)を待つ上限と、1回の認識を待つ上限(秒)
+# 子プロセスの起動(numpy などの読み込みに1秒ほど)を待つ上限と、1回の認識を待つ上限(秒)
 START_TIMEOUT_SEC = 15.0
 RECOGNIZE_TIMEOUT_SEC = 5.0
 
 
 def _serve(conn) -> None:  # noqa: ANN001
     """子プロセス: 依頼(キャリブレーション, 引数)を受けて、撮影と認識をして結果を返す。None で終わる。"""
-    from uedock.games.tetris.worker import recognize
+    from uedock.games.tetris.recognition import recognize
     from uedock.capture.screen_capture import ScreenCapture
 
     conn.send(("ready", None))
@@ -55,7 +55,7 @@ def summarize_timings(timings: list[tuple[float, float, float]]) -> str:
 
 
 class RecognizerProcess:
-    """撮影と認識をする子プロセス1つ。recognize() は uedock.games.tetris.worker.recognize と同じ引数(capture を除く)。"""
+    """撮影と認識をする子プロセス1つ。recognize() は uedock.games.tetris.recognition.recognize と同じ引数(capture を除く)。"""
 
     def __init__(self) -> None:
         context = multiprocessing.get_context("spawn")
