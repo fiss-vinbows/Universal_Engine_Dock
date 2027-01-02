@@ -19,8 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6 import QtWidgets
 
+from tests.tetris.steady_ticks import setUpModule, ticks_for  # noqa: E402,F401
 from uedock.games.tetris.worker import (
-    MAX_CONSECUTIVE_RECOGNITION_FAILURES,
+    RECOGNITION_FAILURE_RESET_SEC,
     AssistWorker,
     RecognitionResult,
     _turn_key,
@@ -525,7 +526,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         ):
             self.worker._tick_once(capture=MagicMock())
         self.assertEqual(self.worker._confirmed_next_slots, stable)
-        self.assertIsNone(self.worker._next_slot_conflict)
+        self.assertEqual(self.worker._next_slot_conflict.count, 0)
 
     def test_confirmed_baseline_is_not_replaced_by_a_single_inconsistent_frame(self) -> None:
         # 差し替えは暫定の基準に限る。確定済みの基準は、1枚の整合しない
@@ -559,7 +560,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
 
         # どの移動量でも説明できない並び(=大きくずれた状態)が続く
         far = ("I", "T", "O", "J", "L")
-        for _ in range(AssistWorker.NEXT_REANCHOR_TICKS):
+        for _ in range(ticks_for(AssistWorker.NEXT_REANCHOR_SEC)):
             with patch(
                 "uedock.games.tetris.worker.recognize",
                 return_value=_recognition(current_piece="T", next_queue=far, next_slots_raw=far),
@@ -746,7 +747,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
 
         # 画像が"T"だと言い続ける(=履歴側がずれている)
         self.cold_clear.start_thinking.reset_mock()
-        for _ in range(AssistWorker.CURRENT_PIECE_DESYNC_TICKS):
+        for _ in range(ticks_for(AssistWorker.CURRENT_PIECE_DESYNC_SEC)):
             with patch(
                 "uedock.games.tetris.worker.recognize",
                 return_value=_recognition(current_piece="T", next_queue=("L", "J", "S", "Z", "I")),
@@ -847,7 +848,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
 
         self.cold_clear.start_thinking.reset_mock()
         # HOLDが変わった状態が続く(=要求時の局面と食い違い続ける)
-        for i in range(AssistWorker.TURN_KEY_MISMATCH_RETHINK_TICKS):
+        for i in range(ticks_for(AssistWorker.TURN_KEY_MISMATCH_RETHINK_SEC)):
             with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0 + i * 0.15):
                 with patch(
                     "uedock.games.tetris.worker.recognize",
@@ -874,10 +875,10 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
             with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0 + i * 0.15):
                 with patch("uedock.games.tetris.worker.recognize", return_value=risen):
                     self.worker._tick_once(capture=MagicMock())
-        self.worker._invalid_suggestion_ticks = 0
+        self.worker._invalid_suggestion.reset()
         self.cold_clear.start_thinking.reset_mock()
         # 盤面はもう変わらないが、AIは前の盤面の手を返し続ける
-        for i in range(AssistWorker.INVALID_SUGGESTION_RETHINK_TICKS):
+        for i in range(ticks_for(AssistWorker.INVALID_SUGGESTION_RETHINK_SEC)):
             with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.75 + i * 0.15):
                 with patch("uedock.games.tetris.worker.recognize", return_value=risen):
                     self.worker._tick_once(capture=MagicMock())
@@ -895,7 +896,9 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
                 self.worker._tick_once(capture=MagicMock())
         # 別要因(要求時と異なるNEXT等)の手番不一致が続き、再計算の直前まで来た状態
         self.worker._thinking_turn_key = ("T", "Z", ("I", "I", "I", "I", "I"))
-        self.worker._turn_key_mismatch_ticks = AssistWorker.TURN_KEY_MISMATCH_RETHINK_TICKS - 1
+        for i in range(1, ticks_for(AssistWorker.TURN_KEY_MISMATCH_RETHINK_SEC)):
+            self.worker._turn_key_mismatch.note(self.worker._tick_at + i * 0.001)
+        self.worker._turn_key_mismatch.seconds = 0.0  # 時間は十分に経ったことにする(次の1回で考え直す)
         self.cold_clear.start_thinking.reset_mock()
         # 再計算のtickでHOLDが読めない(確定済みのHOLDはZ)
         unknown_hold = _recognition(current_piece="T", hold_piece=None, hold_known=False)
@@ -1029,7 +1032,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         with patch("uedock.games.tetris.worker.recognize", return_value=None):
             self.worker._tick_once(capture=MagicMock())
 
-        # MAX_CONSECUTIVE_RECOGNITION_FAILURES未満の失敗では、まだ提案を
+        # RECOGNITION_FAILURE_RESET_SEC未満の失敗では、まだ提案を
         # 消すシグナル(None)を送らないはず。
         self.assertNotIn(None, self.received_draw_data)
 
@@ -1395,7 +1398,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         self.assertTrue(any(x is not None for x in received[-1]))
 
         with patch("uedock.games.tetris.worker.recognize", return_value=None):
-            for _ in range(MAX_CONSECUTIVE_RECOGNITION_FAILURES):
+            for _ in range(ticks_for(RECOGNITION_FAILURE_RESET_SEC)):
                 self.worker._tick_once(capture=MagicMock())
 
         self.assertTrue(
@@ -1910,11 +1913,10 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
 
     def test_recognition_gap_outside_a_template_forgets_the_bag_position(self) -> None:
         # テンプレ外では手順から復元できないので、認識が途切れたら袋の位置は不明にする
-        from uedock.games.tetris.worker import MAX_CONSECUTIVE_RECOGNITION_FAILURES
 
         worker, _received = self._opener_worker()
         self._ai_turns(worker, [("A", ("L", "S", "T", "Z", "O"))], locks=18)
-        for _ in range(MAX_CONSECUTIVE_RECOGNITION_FAILURES):
+        for _ in range(ticks_for(RECOGNITION_FAILURE_RESET_SEC)):
             with patch("uedock.games.tetris.worker.recognize", return_value=None):
                 worker._tick_once(capture=MagicMock())
         self.assertIsNone(worker._opener_locks)
@@ -2271,7 +2273,6 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
 
     def _opener_after_first_lock(self):
         """はちみつ砲(I L S T Z O J)を開始し、Iを置いて手順1まで進めた状態を作る。"""
-        from uedock.games.tetris.worker import MAX_CONSECUTIVE_RECOGNITION_FAILURES
 
         worker, received = self._opener_worker()
         self.cold_clear.poll_suggestion.return_value = _move("I")
@@ -2293,7 +2294,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         # 演出で盤面が読めない(recognize()がNone)tickが続き、認識状態がリセットされる
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1001.0):
             with patch("uedock.games.tetris.worker.recognize", return_value=None):
-                for _ in range(MAX_CONSECUTIVE_RECOGNITION_FAILURES):
+                for _ in range(ticks_for(RECOGNITION_FAILURE_RESET_SEC)):
                     worker._tick_once(capture=MagicMock())
         self.assertIsNotNone(worker._opener, "認識欠落だけでテンプレを捨てている")
         self.assertTrue(worker._opener.recovery_pending)
@@ -2718,7 +2719,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         self.assertIsNotNone(self.received_draw_data[-1])
 
         with patch("uedock.games.tetris.worker.recognize", return_value=None):
-            for _ in range(MAX_CONSECUTIVE_RECOGNITION_FAILURES * 3):
+            for _ in range(ticks_for(RECOGNITION_FAILURE_RESET_SEC) * 3):
                 self.worker._tick_once(capture=MagicMock())
 
         self.assertIsNotNone(
@@ -2742,7 +2743,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         # 認識失敗が始まる(この時刻が起点になる)
         with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.1):
             with patch("uedock.games.tetris.worker.recognize", return_value=None):
-                for _ in range(MAX_CONSECUTIVE_RECOGNITION_FAILURES):
+                for _ in range(ticks_for(RECOGNITION_FAILURE_RESET_SEC)):
                     self.worker._tick_once(capture=MagicMock())
         self.assertIsNotNone(self.received_draw_data[-1])
 
@@ -2802,7 +2803,7 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
             self.worker._tick_once(capture=MagicMock())
         self.assertEqual(self.worker._last_current_piece, "O")
 
-        for _ in range(AssistWorker.CURRENT_PIECE_DESYNC_TICKS * 2):
+        for _ in range(ticks_for(AssistWorker.CURRENT_PIECE_DESYNC_SEC) * 2):
             with patch(
                 "uedock.games.tetris.worker.recognize",
                 return_value=_recognition(current_piece=None, next_queue=("L", "J", "S", "Z", "I")),

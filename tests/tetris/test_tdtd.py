@@ -18,6 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtWidgets  # noqa: E402
 
+from tests.tetris.steady_ticks import setUpModule  # noqa: E402,F401
 from uedock.games.tetris.worker import AssistWorker  # noqa: E402
 from uedock.games.tetris.education.advisor import Advisor  # noqa: E402
 from uedock.games.tetris.education.rules import GameState  # noqa: E402

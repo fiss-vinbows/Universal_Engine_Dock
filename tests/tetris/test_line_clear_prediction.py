@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from tests.tetris.steady_ticks import setUpModule  # noqa: E402,F401
 from uedock.games.tetris.worker import AssistWorker, _predict_board_after_line_clear  # noqa: E402
 from tests.tetris.test_assist_worker import _make_calibration, _move, _recognition  # noqa: E402
 

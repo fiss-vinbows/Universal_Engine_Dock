@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6 import QtWidgets  # noqa: E402
 
+from tests.tetris.steady_ticks import setUpModule  # noqa: E402,F401
 from uedock.games.tetris.worker import _PC_ODDS_TEMPLATE, AssistWorker, _bag_pool  # noqa: E402
 from uedock.games.tetris.education.pc_odds import OddsMove  # noqa: E402
 from uedock.games.tetris.education.pc_search import PCStep  # noqa: E402

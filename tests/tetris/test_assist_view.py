@@ -20,6 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tests.tetris.config_isolation  # noqa: E402,F401
 from PySide6 import QtWidgets  # noqa: E402
 
+from tests.tetris.steady_ticks import setUpModule  # noqa: E402,F401
 from uedock.games.tetris import assist_view  # noqa: E402
 from uedock.games.tetris.worker import AssistWorker  # noqa: E402
 from uedock.games.tetris.engine.openers import choose_opener, choose_tdtd, known_sequence  # noqa: E402

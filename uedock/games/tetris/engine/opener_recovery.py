@@ -211,12 +211,15 @@ class RecoveryGate:
 
     frame_idは呼び出し側が「別のキャプチャ」であることを保証する識別子を渡す
     (同じ画像を再処理した連番は独立した観測にならない)。
+    required_secを決めると、最初に一致してからその秒数が経つまで確定しない(読み取りが速いと、同じ演出を2回見ただけになるため)。
     """
 
     required_frames: int = 2
+    required_sec: float = 0.0
     last_frame_id: object = None
     key: object = None
     confirmations: int = 0
+    since: float = 0.0
 
     def reset(self) -> None:
         self.last_frame_id = None
@@ -230,6 +233,7 @@ class RecoveryGate:
         frame_id: object,
         trustworthy: bool,
         observed_turn: TurnState,
+        now: float = 0.0,
     ) -> RecoveryCandidate | None:
         if frame_id == self.last_frame_id:
             return None
@@ -243,9 +247,10 @@ class RecoveryGate:
         if key != self.key:
             self.key = key
             self.confirmations = 1
+            self.since = now
         else:
             self.confirmations += 1
-        if self.confirmations >= self.required_frames:
+        if self.confirmations >= self.required_frames and now - self.since >= self.required_sec:
             self.key = None
             self.confirmations = 0
             return candidate

@@ -60,6 +60,7 @@ from uedock.games.tetris.capture.window_detect import (
     save_window_size,
     title_bar_rect,
 )
+from uedock.games.tetris.persistence import Persistence
 from uedock.games.tetris.recognition import RecognitionResult, _region_bounds, recognize
 from uedock.games.tetris.assist_view import load_assist_view, worker_options
 from uedock.games.tetris.education.rules import HIDDEN_ROWS as PC_HIDDEN_ROWS
@@ -100,9 +101,15 @@ from uedock.games.tetris.vision.piece_colors import PIECE_COLORS
 
 OVERLAY_MARGIN = 40
 
-# 認識失敗がこの回数連続したら、古い最善手を表示し続けず消す
+# 「続いているか」の条件は、読み取りの回数ではなく秒で決める(persistence.py)。どの値も、1回の読み取りが約50msだった
+# 時(2026-12-30 の実機)に、それまでの回数の条件が満たされていた長さに合わせてある。例外は理由を添えてある
+
+# 認識失敗がこの秒数続いたら、手番などの認識の状態を最初からやり直す
 # (ライン消去演出等の瞬間的な失敗は許容しつつ、ポーズ画面などの継続的な失敗には対応する)
-MAX_CONSECUTIVE_RECOGNITION_FAILURES = 5
+RECOGNITION_FAILURE_RESET_SEC = 0.2
+
+# 1回だけの読み違い(光の演出・画面が切り替わる途中)かどうかを、もう一度見て確かめる時に空ける最短の時間
+CONFIRM_SEC = 0.04
 
 # Cold Clear 2との通信で起こりうる例外。応答なし(TimeoutError)、パイプ破損
 # (OSError/ValueError)、プロセス終了(RuntimeError)、不正な応答(JSON)を含む。
@@ -267,7 +274,7 @@ def _find_single_slot_conflict(
     _estimate_next_shiftは不一致ゼロを要求するので、以後どの移動量でも
     説明できず、再アンカーまでNEXTの進行が止まって2手目の提案が出なかった
     (2セッション連続で同じ症状)。矛盾が1枠に限られるなら、その枠だけを
-    再確認して補正できる(呼び出し側で「同じ枠・同じ値の矛盾が2tick
+    再確認して補正できる(呼び出し側で「同じ枠・同じ値の矛盾がしばらく
     続いたら基準を置き換える」として使う)。
     """
     found: tuple[int, int, str] | None = None
@@ -1498,7 +1505,7 @@ class _OpenerRun:
     recovery_observed_sec: float = 0.0
     # 直前のtickが信頼できる観測だった場合、その時刻。無効な観測でNoneに戻す。
     recovery_last_valid_at: float | None = None
-    recovery_gate: RecoveryGate = field(default_factory=RecoveryGate)
+    recovery_gate: RecoveryGate = field(default_factory=lambda: RecoveryGate(required_sec=CONFIRM_SEC))
     # 手順の後半が、まだ見えていない袋の残り(plan_formのpending)を仮の順で使っている(_replan_provisional)
     provisional: bool = False
     replanned_index: int | None = None  # 組み直しを試した手(同じ手で何度も試さない)
@@ -1897,7 +1904,7 @@ class AssistWorker(QtCore.QThread):
     # 現在は項目ごとに、より的確な対策が入っている:
     #   ・NEXT     : 移動量の候補比較(_estimate_next_shift)
     #   ・盤面     : セル単位の2tickデバウンス(_stabilize_settled_grid)と
-    #                board_keyの2tickデバウンス
+    #                board_keyの確認(CONFIRM_SEC)
     #   ・操作ミノ : NEXT履歴からの導出と、食い違いが続いた場合の再同期
     #   ・AI結果   : 手番キーによる照合と、提案ミノの実在検証
     # そのため、全項目に一律で待機を課す価値より、遅延の害が上回ると判断した。
@@ -2009,10 +2016,10 @@ class AssistWorker(QtCore.QThread):
         self._unhandled_garbage_rise = 0
         # ライン消去の直後に予測した盤面。演出が終わって基準が更新されるまで、せり上がりを探す基準に使う。
         self._predicted_board_key: tuple[tuple[str | None, ...], ...] | None = None
-        # 表示中の提示が既存ブロックと一部重なったtickの連続数(2tick続いたら取り消す)
-        self._interference_ticks = 0
-        # board_key変化を2tick連続で確認するためのデバウンス用候補値。
-        self._pending_board_key: tuple[tuple[str | None, ...], ...] | None = None
+        # 表示中の提示が既存ブロックと一部重なった状態が続いているか(続いたら取り消す)
+        self._interference = Persistence(CONFIRM_SEC)
+        # 変わったboard_keyが、同じ値のまま続いているか(続いたら基準値にする)
+        self._board_change = Persistence(CONFIRM_SEC)
         # 直近tickで信頼した「着地済み領域の最上段行」(settled_top_row、
         # デバウンス適用後の実効値)。次tickのrecognize()へ
         # previous_settled_top_row_hintとして渡し、操作中ピースが着地済み
@@ -2050,7 +2057,7 @@ class AssistWorker(QtCore.QThread):
         # 現在のミノについて実際にdisallow_holdを適用しているかどうか。
         # hold_piece訂正時にもこの状態を引き継ぐために保持する。
         self._disallow_hold_active = False
-        self._consecutive_recognition_failures = 0
+        self._recognition_failures = Persistence(RECOGNITION_FAILURE_RESET_SEC, times=3)
         # 認識失敗が連続し始めた時刻(_note_recognition_failure参照)。
         # 失敗していない間はNone。
         self._recognition_failure_started_at: float | None = None
@@ -2061,20 +2068,19 @@ class AssistWorker(QtCore.QThread):
         # NEXTの窓から出ていったミノ(=新しい操作ミノ)。スポーン直後の画像は
         # 直前に固定したミノをまだ含むため画像認識より信頼できる。
         self._expected_current_piece: str | None = None
-        # 画像認識の操作ミノが_last_current_pieceと食い違い続けたtick数。
+        # 画像認識の操作ミノが_last_current_pieceと食い違い続けているか。
         # スポーン直後の一時的な食い違いと、本当にズレた状態を区別する
         # (_resync_current_piece_if_desynced参照)。
-        self._current_piece_disagreement_ticks = 0
-        # 手番キーがCold Clear 2への要求時と食い違い続けたtick数。
-        self._turn_key_mismatch_ticks = 0
-        # AIの提案が今の盤面で物理的に成立しない状態が続いた回数(INVALID_SUGGESTION_RETHINK_TICKS参照)。
-        self._invalid_suggestion_ticks = 0
-        # NEXTの移動量を判断できなかったtick数(_estimate_next_shift参照)。
-        self._next_shift_undecided_ticks = 0
-        # 直前tickで観測が基準の1枠だけと矛盾していた場合の(枠番号, 観測値)。
-        # 同じ矛盾が2tick続いたら基準のその枠を置き換える
-        # (_find_single_slot_conflict参照)。
-        self._next_slot_conflict: tuple[int, str] | None = None
+        self._current_piece_disagreement = Persistence(self.CURRENT_PIECE_DESYNC_SEC, times=3)
+        # 手番キーがCold Clear 2への要求時と食い違い続けているか。
+        self._turn_key_mismatch = Persistence(self.TURN_KEY_MISMATCH_RETHINK_SEC, times=3)
+        # AIの提案が今の盤面で物理的に成立しない状態が続いているか。
+        self._invalid_suggestion = Persistence(self.INVALID_SUGGESTION_RETHINK_SEC, times=3)
+        # NEXTの移動量を判断できない状態が続いているか(_estimate_next_shift参照)。
+        self._next_shift_undecided = Persistence(self.NEXT_REANCHOR_SEC, times=3)
+        # 観測が基準の1枠だけと矛盾し、その(枠番号, 観測値)が同じまま続いているか。
+        # 続いたら基準のその枠を置き換える(_find_single_slot_conflict参照)。
+        self._next_slot_conflict = Persistence(CONFIRM_SEC)
         # 「物理的に成立しない提案を破棄」を同じ提案について毎tick記録しない
         # ための、最後に記録した提案(ミノ種, 着地マス)。
         self._last_logged_invalid_move_key: tuple[str, tuple[tuple[int, int], ...]] | None = None
@@ -2131,7 +2137,7 @@ class AssistWorker(QtCore.QThread):
         # 再試行のtickで探索木の引き継ぎ(play)を判断するために持ち越す。
         self._cc_pending_lock = False
         # 消去の演出を待つための控え(_wait_for_settled_board)
-        self._full_row_ticks = 0
+        self._full_rows = Persistence(CONFIRM_SEC)  # 揃った行が見え続けているか
         self._clearing_since: float | None = None
         self._settle_since: float | None = None
         self._ren = RenCounter()  # 今続いている REN と B2B(局面を渡し直す時に AI へ伝える)
@@ -2163,6 +2169,7 @@ class AssistWorker(QtCore.QThread):
         # キャプチャごとに増える通し番号。復元の確定に「別のキャプチャで同じ
         # 候補が一致した」ことを要求するための識別子(opener_recovery.RecoveryGate)。
         self._tick_serial = 0
+        self._tick_at = 0.0  # 今のtickを始めた時刻(「続いているか」を数えるのに使う)
         self._fps_meter = FpsMeter()
         self._fps_emitted_at = 0.0
         # 対局開始(盤面空・HOLD空)からテンプレどおりに固定を確認できた数。
@@ -2236,9 +2243,14 @@ class AssistWorker(QtCore.QThread):
                 self._video_writer.release()
                 self._video_writer = None
 
+    def _observed_at(self) -> float:
+        """今の読み取りの時刻。「続いているか」(persistence.py)を数えるのに使う。"""
+        return time.monotonic()
+
     def _tick_once(self, capture: ScreenCapture) -> None:
         tick_started = time.perf_counter()
         self._tick_serial += 1
+        self._tick_at = self._observed_at()
         self._fps_meter.tick(tick_started)
         if tick_started - self._fps_emitted_at >= FPS_EMIT_SEC:
             self._fps_emitted_at = tick_started
@@ -2283,18 +2295,18 @@ class AssistWorker(QtCore.QThread):
         self._record_latency("画像取得と認識", time.perf_counter() - recognize_started)
 
         if recognition is None:
-            self._consecutive_recognition_failures += 1
+            failure_persists = self._recognition_failures.note(self._tick_at)
             self._note_recognition_failure()
             if self._opener is not None and self._opener.recovery_pending:
                 self._opener.note_invalid_observation()
-            if self._consecutive_recognition_failures >= MAX_CONSECUTIVE_RECOGNITION_FAILURES:
+            if failure_persists:
                 self._last_current_piece = None
                 self._expected_current_piece = None
                 self._confirmed_next_slots = None
                 self._next_baseline_provisional = False
                 self._cc_continuation = None
                 self._last_board_key = None
-                self._pending_board_key = None
+                self._board_change.reset()
                 self._unhandled_garbage_rise = 0
                 self._predicted_board_key = None
                 self._last_settled_top_row = None
@@ -2366,9 +2378,9 @@ class AssistWorker(QtCore.QThread):
             self.msleep(self.IDLE_SLEEP_MS)
             return
 
-        if self._consecutive_recognition_failures > 0:
+        if self._recognition_failures.count > 0:
             self._note_recognition_recovered()
-        self._consecutive_recognition_failures = 0
+        self._recognition_failures.reset()
 
         # next_debug_ready参照。
         self._last_next_debug_slots = recognition.next_slots_raw
@@ -2475,13 +2487,16 @@ class AssistWorker(QtCore.QThread):
             # ただし1回の観測だけから作った基準は
             # 暫定とする。以前は無検証で確定していたため、1枠でも誤読が
             # あると移動量推定(不一致ゼロを要求)がどの移動量でも説明でき
-            # なくなり、再アンカー(15tick≒3秒)までNEXTの進行が止まった。
+            # なくなり、再アンカー(NEXT_REANCHOR_SEC)までNEXTの進行が止まった。
             # 実機では最初の1枚が('J','O','S','T','L')、実際は
             # ('O','S','T','Z','L')で、L/Zの1枠だけで2手目(S)の提案が
             # 出なかった。暫定の間は、次の観測が整合しなければ待たずに
             # 差し替える(下記shift is None分岐)。
             self._confirmed_next_slots = next_slots
             self._next_baseline_provisional = True
+            # 前の基準で数えていた分は引き継がない
+            self._next_shift_undecided.reset()
+            self._next_slot_conflict.reset()
             next_advanced = True
             # 初回は比較対象が無く、消費されたミノを履歴から求められない。
             self._expected_current_piece = None
@@ -2490,11 +2505,13 @@ class AssistWorker(QtCore.QThread):
             shift = _estimate_next_shift(baseline, next_slots)
             if shift is None:
                 # 基準の1枠だけと矛盾しているなら、その枠を再確認する。
-                # 同じ枠・同じ値の矛盾が2tick続いたら、基準側の誤読とみなして
+                # 同じ枠・同じ値の矛盾が続いたら(CONFIRM_SEC)、基準側の誤読とみなして
                 # 置き換え、移動量を推定し直す(_find_single_slot_conflict参照)。
-                # 1tickだけの遷移途中画像は2tick続かないので置き換えに至らない。
+                # 一瞬だけの遷移途中画像は続かないので置き換えに至らない。
                 conflict = _find_single_slot_conflict(baseline, next_slots)
-                if conflict is not None and self._next_slot_conflict == conflict[1:]:
+                if conflict is None:
+                    self._next_slot_conflict.reset()
+                elif self._next_slot_conflict.note(self._tick_at, conflict[1:]):
                     _shift, slot_index, value = conflict
                     corrected = list(baseline)
                     corrected[slot_index] = value
@@ -2506,12 +2523,10 @@ class AssistWorker(QtCore.QThread):
                         self._debug_log_file.flush()
                     baseline = tuple(corrected)
                     self._confirmed_next_slots = baseline
-                    self._next_slot_conflict = None
+                    self._next_slot_conflict.reset()
                     shift = _estimate_next_shift(baseline, next_slots)
-                else:
-                    self._next_slot_conflict = conflict[1:] if conflict is not None else None
             else:
-                self._next_slot_conflict = None
+                self._next_slot_conflict.reset()
             next_shift = shift
             if shift is None and self._next_baseline_provisional:
                 # 暫定の基準と整合しない。1回の観測だけの基準を信じて
@@ -2528,9 +2543,8 @@ class AssistWorker(QtCore.QThread):
             elif shift is None:
                 # 移動量を一意に決められない。推測で進行を決めず、確定値も
                 # 変えずに次の観測を待つ(_estimate_next_shift参照)。
-                self._next_shift_undecided_ticks += 1
                 if (
-                    self._next_shift_undecided_ticks >= self.NEXT_REANCHOR_TICKS
+                    self._next_shift_undecided.note(self._tick_at)
                     and sum(1 for v in next_slots if v is not None) >= 4
                 ):
                     # 判断できない状態が続いている。確定値が実際の並びから
@@ -2542,7 +2556,7 @@ class AssistWorker(QtCore.QThread):
                     if self._debug_log_file is not None:
                         self._debug_log_file.write(
                             f"----- NEXT履歴を再アンカー: {self._confirmed_next_slots} -> "
-                            f"{next_slots} ({self._next_shift_undecided_ticks}tick判断不能) -----\n"
+                            f"{next_slots} ({self._next_shift_undecided.elapsed:.2f}秒・{self._next_shift_undecided.count}tick判断不能) -----\n"
                         )
                         self._debug_log_file.flush()
                     # 取り直した並びも暫定とし、
@@ -2550,9 +2564,9 @@ class AssistWorker(QtCore.QThread):
                     self._confirmed_next_slots = next_slots
                     self._next_baseline_provisional = True
                     self._expected_current_piece = None
-                    self._next_shift_undecided_ticks = 0
+                    self._next_shift_undecided.reset()
             elif shift >= 1:
-                self._next_shift_undecided_ticks = 0
+                self._next_shift_undecided.reset()
                 # 別の観測が移動量1〜2で整合した。基準は確定とみなす。
                 self._next_baseline_provisional = False
                 # 認識できている枠のうち少なくとも1つが前回の確定値と
@@ -2572,7 +2586,7 @@ class AssistWorker(QtCore.QThread):
                 )
                 next_advanced = True
             else:
-                self._next_shift_undecided_ticks = 0
+                self._next_shift_undecided.reset()
                 # 別の観測が移動量0で整合した。基準は確定とみなす。
                 self._next_baseline_provisional = False
                 # shift == 0。まだ手は進んでいない。ただし、これまで保留
@@ -2583,7 +2597,7 @@ class AssistWorker(QtCore.QThread):
                     if merged[i] is None and raw_value is not None:
                         merged[i] = raw_value
                 self._confirmed_next_slots = tuple(merged)
-        # board_keyの2tick確認済み基準値は、significant_changeのトリガーとしては
+        # board_keyの確認済み基準値は、significant_changeのトリガーとしては
         # もう使わない(上記next_advancedに一本化)が、_is_plausible_board_
         # transition(下記のboard_data_trustworthy判定)が「前回信頼できた盤面」
         # との比較に使い続けるため、この基準値の更新自体は引き続き必要。
@@ -2625,8 +2639,8 @@ class AssistWorker(QtCore.QThread):
                 corrected.grid = [list(row) for row in predicted_key]
                 recognition = dataclass_replace(recognition, board=corrected, board_key=predicted_key)
 
-        # 「前回確定したboard_key(基準値)」との差分が2tick連続で同じ値に
-        # なった時だけ、基準値そのものを更新して変化を確定する。基準値を
+        # 「前回確定したboard_key(基準値)」との差分が同じ値のまま続いた
+        # (CONFIRM_SEC)時だけ、基準値そのものを更新して変化を確定する。基準値を
         # 毎tick無条件で最新値に更新してしまうと、1回目の差分がそのまま
         # 次tickの基準値になり、2回目のtickで「基準値と一致する」ため
         # 差分なしと判定されてしまい、デバウンスが機能しなくなる
@@ -2635,11 +2649,11 @@ class AssistWorker(QtCore.QThread):
         if self._last_board_key is None:
             self._last_board_key = recognition.board_key
             board_key_changed = False
-            self._pending_board_key = None
+            self._board_change.reset()
         else:
             previous_board_key_for_diff = self._last_board_key
             raw_board_key_changed = recognition.board_key != self._last_board_key
-            if raw_board_key_changed and self._pending_board_key == recognition.board_key:
+            if raw_board_key_changed and self._board_change.note(self._tick_at, recognition.board_key):
                 board_key_changed = True
                 # 「光エフェクト以外にも原因があるのでは」という指摘の調査用:
                 # board_key_changedが具体的にどのセルの変化で発火したかが
@@ -2653,10 +2667,11 @@ class AssistWorker(QtCore.QThread):
                             board_key_diff_cells.append((r, c, old_cell, new_cell))
                 self._last_board_key = recognition.board_key
                 self._predicted_board_key = None
-                self._pending_board_key = None
+                self._board_change.reset()
             else:
                 board_key_changed = False
-                self._pending_board_key = recognition.board_key if raw_board_key_changed else None
+                if not raw_board_key_changed:
+                    self._board_change.reset()
         # board_key_changed自体はもうsignificant_changeのトリガーには使わないが、
         # デバッグログには引き続き記録する(board_data_trustworthy判定の
         # 調査に役立つため)。
@@ -2794,7 +2809,7 @@ class AssistWorker(QtCore.QThread):
                 self._debug_log_file.flush()
         # 実機動画で確認された致命的な不具合の回帰対策: 激しい連続コンボ(REN)
         # のように、断続的な光エフェクトや盤面の急激な変化が長く続く場面では、
-        # board_keyが2tick連続で安定する瞬間がなかなか訪れず、上の
+        # board_keyが同じ値のまま安定する瞬間がなかなか訪れず、上の
         # board_data_trustworthyの基準値(previous_confirmed_board_key)が
         # 何十秒も更新されないまま「あり得ない変化」の判定が延々と続き、
         # start_thinkingが一切呼ばれなくなる(=提案が更新されないまま
@@ -2822,7 +2837,7 @@ class AssistWorker(QtCore.QThread):
                 self._debug_log_file.flush()
             board_data_trustworthy = board_forced = True
             self._last_board_key = recognition.board_key
-            self._pending_board_key = None
+            self._board_change.reset()
             if board_settling:
                 # ライン消去・REN等のエフェクトが続いて
                 # 確定待ちが途切れないまま強制受理すると、消えた行の古いマスと
@@ -2852,7 +2867,7 @@ class AssistWorker(QtCore.QThread):
         # 表示中の提示が、信用できる
         # 盤面の既存ブロックと一部だけ重なっていたら、明らかな誤りなので取り消して計算し直す。
         # 4マスすべて埋まった場合は提示どおりに置いた(stale_suggestion_detectedの担当)ので対象外。
-        # 置いた瞬間の光で一部だけ読める一瞬を誤検知しないよう、2tick続いたときだけ取り消す。
+        # 置いた瞬間の光で一部だけ読める一瞬を誤検知しないよう、続いたとき(CONFIRM_SEC)だけ取り消す。
         shown = self._last_valid_draw_data
         overlap = (
             sum(recognition.board.grid[r][c] is not None for r, c in shown.landing_cells)
@@ -2866,11 +2881,12 @@ class AssistWorker(QtCore.QThread):
         if landed and not board_forced:
             board_data_trustworthy = False
         if board_data_trustworthy and shown is not None and 0 < overlap < len(shown.landing_cells):
-            self._interference_ticks += 1
+            interferes = self._interference.note(self._tick_at)
         else:
-            self._interference_ticks = 0
-        if self._interference_ticks >= 2:
-            self._interference_ticks = 0
+            self._interference.reset()
+            interferes = False
+        if interferes:
+            self._interference.reset()
             if self._debug_log_file is not None:
                 self._debug_log_file.write(
                     f"----- 提示が既存ブロックと重なったため取り消して再計算: 提案={shown.piece} "
@@ -3169,7 +3185,7 @@ class AssistWorker(QtCore.QThread):
                 self.msleep(self.IDLE_SLEEP_MS)
                 return
         if self._thinking_turn_key == current_turn_key:
-            self._turn_key_mismatch_ticks = 0
+            self._turn_key_mismatch.reset()
         self._record_latency("AIへの問い合わせ", time.perf_counter() - poll_started)
 
         if best is not None and self._thinking_turn_key != current_turn_key:
@@ -3200,12 +3216,8 @@ class AssistWorker(QtCore.QThread):
             # 思考を開始し直すと、Cold Clear 2の探索が都度ゼロからやり直しに
             # なり、複数手先の計画を要する手を見つけられなくなる。
             # 連続して食い違い続けた場合だけ立て直す。
-            self._turn_key_mismatch_ticks += 1
-            if (
-                board_data_trustworthy
-                and self._turn_key_mismatch_ticks >= self.TURN_KEY_MISMATCH_RETHINK_TICKS
-            ):
-                self._turn_key_mismatch_ticks = 0
+            if self._turn_key_mismatch.note(self._tick_at) and board_data_trustworthy:
+                self._turn_key_mismatch.reset()
                 self._thinking_turn_key = current_turn_key
                 # 局面を渡し直すので、Cold Clear 2の内部局面との対応は失われる。
                 self._cc_continuation = None
@@ -3278,12 +3290,8 @@ class AssistWorker(QtCore.QThread):
             # このtickでは新しい提案が得られなかったものとして扱う。
             best_before_check = best
             best = None
-            self._invalid_suggestion_ticks += 1
-            if (
-                self._invalid_suggestion_ticks >= self.INVALID_SUGGESTION_RETHINK_TICKS
-                and self._last_current_piece is not None
-            ):
-                self._invalid_suggestion_ticks = 0
+            if self._invalid_suggestion.note(self._tick_at) and self._last_current_piece is not None:
+                self._invalid_suggestion.reset()
                 if self._debug_log_file is not None:
                     # 考え直しても同じ成立しない手が返り続けた。
                     # AIへ渡す盤面(揃った行を消した後)と、照合に使う盤面が食い違っていないかを確かめるため、両方を書く
@@ -3316,7 +3324,7 @@ class AssistWorker(QtCore.QThread):
                     self.msleep(self.IDLE_SLEEP_MS)
                     return
         elif best is not None:
-            self._invalid_suggestion_ticks = 0
+            self._invalid_suggestion.reset()
 
         if best is not None:
             best = self._stabilize_suggestion(best)
@@ -3447,26 +3455,26 @@ class AssistWorker(QtCore.QThread):
                 self._debug_log_file.flush()
             self._record_video = False
 
-    # 画像認識の操作ミノがNEXT履歴由来の値と食い違っても、これだけのtick数を
-    # 超えて続かない限りは画像側のノイズとみなす。next_advancedが発火する
-    # tickでは直前に固定したミノがまだ画像に残っており、実機ログでは
-    # この食い違いが数tickで解消していた。
-    CURRENT_PIECE_DESYNC_TICKS = 8
+    # 画像認識の操作ミノがNEXT履歴由来の値と食い違っても、この秒数を超えて続かない限りは画像側のノイズとみなす。
+    # 新しいミノは出てから約0.4秒、上端で一部が隠れて読めず、その間は直前に置いたミノを操作ミノと読むことがある
+    # (以前の「8回続けて」の条件は、読み取りが速くなると約0.4秒で満たされ、置いたミノへ合わせ直していた)。
+    # その時間より長くする。
+    CURRENT_PIECE_DESYNC_SEC = 0.6
 
-    # NEXTの移動量を判断できない状態がこのtick数続いたら、今読めている並びを
+    # NEXTの移動量を判断できない状態がこの秒数続いたら、今読めている並びを
     # 新しい基準として取り直す。確定値は自分自身を基準に更新されるため、
     # 一度大きくずれると自力では復帰できない(有識者資料[045])。
-    NEXT_REANCHOR_TICKS = 15
+    NEXT_REANCHOR_SEC = 0.7
 
-    # 手番キーがこのtick数だけ連続で食い違ったら、現在の局面で思考を
-    # やり直す。1tickだけの食い違い(HOLD欄の認識ノイズ等)で毎回
+    # 手番キーがこの秒数だけ続けて食い違ったら、現在の局面で思考を
+    # やり直す。1回だけの食い違い(HOLD欄の認識ノイズ等)で毎回
     # start_thinkingし直すと探索がゼロからやり直しになるため。
-    TURN_KEY_MISMATCH_RETHINK_TICKS = 3
+    TURN_KEY_MISMATCH_RETHINK_SEC = 0.1
     # おじゃまで盤面がせり上がると、AIは前の盤面のまま考え続け、
     # その手が「物理的に成立しない」として捨てられ続けた(6〜20秒、2Pの手が決まらずミノが自然落下して積み上がった)。
-    # 成立しない提案がこの回数続いたら、今の盤面で考え直させる。せり上がりの最中は「信頼できる読み取り」が続かないので、
-    # 手番の食い違いの立て直しと違ってその条件は付けない(考え直しの盤面がまた変わっても、次の3回でまた考え直す)
-    INVALID_SUGGESTION_RETHINK_TICKS = 3
+    # 成立しない提案がこの秒数続いたら、今の盤面で考え直させる。せり上がりの最中は「信頼できる読み取り」が続かないので、
+    # 手番の食い違いの立て直しと違ってその条件は付けない(考え直しの盤面がまた変わっても、同じ秒数でまた考え直す)
+    INVALID_SUGGESTION_RETHINK_SEC = 0.1
 
     def _apply_hold_swap_if_any(self, recognition: RecognitionResult, next_shift: int | None) -> bool:
         """既存HOLDとの交換を検出し、内部が持つ操作ミノを入れ替える。
@@ -3530,7 +3538,7 @@ class AssistWorker(QtCore.QThread):
         # この手番ではHOLDを使い切った。
         self._disallow_hold_active = True
         # 食い違いの計数もやり直す(交換前の値との差で再同期させない)。
-        self._current_piece_disagreement_ticks = 0
+        self._current_piece_disagreement.reset()
         return True
 
     def _resync_current_piece_if_desynced(self, recognition: RecognitionResult) -> bool:
@@ -3552,20 +3560,19 @@ class AssistWorker(QtCore.QThread):
             or recognition.current_piece is None
             or recognition.current_piece == self._last_current_piece
         ):
-            self._current_piece_disagreement_ticks = 0
+            self._current_piece_disagreement.reset()
             return False
 
-        self._current_piece_disagreement_ticks += 1
-        if self._current_piece_disagreement_ticks < self.CURRENT_PIECE_DESYNC_TICKS:
+        if not self._current_piece_disagreement.note(self._tick_at):
             return False
 
         if self._debug_log_file is not None:
             self._debug_log_file.write(
                 f"----- 操作ミノを画像へ再同期: {self._last_current_piece} -> "
-                f"{recognition.current_piece} ({self._current_piece_disagreement_ticks}tick不一致) -----\n"
+                f"{recognition.current_piece} ({self._current_piece_disagreement.elapsed:.2f}秒・{self._current_piece_disagreement.count}tick不一致) -----\n"
             )
             self._debug_log_file.flush()
-        self._current_piece_disagreement_ticks = 0
+        self._current_piece_disagreement.reset()
         self._last_current_piece = recognition.current_piece
         self._expected_current_piece = recognition.current_piece
         self._committed_placement = None
@@ -3702,7 +3709,7 @@ class AssistWorker(QtCore.QThread):
             return
         self._debug_log_file.write(
             f"----- 認識失敗から復帰 継続 {time.monotonic() - started:.2f}秒 "
-            f"({self._consecutive_recognition_failures}tick連続) -----\n"
+            f"({self._recognition_failures.count}tick連続) -----\n"
         )
         self._debug_log_file.flush()
 
@@ -3823,7 +3830,7 @@ class AssistWorker(QtCore.QThread):
                 # おじゃまがせり上がっても、テンプレの
                 # 形はその上にそのまま載るので続行する。手順の座標をせり上がった
                 # 行数ぶん上へずらす(盤面の上端からはみ出すなら諦める)。
-                # 盤面どうしの比較によるせり上がりは基準の盤面(2tick確認済み)が更新されるまで毎tick
+                # 盤面どうしの比較によるせり上がりは基準の盤面(確認済み)が更新されるまで毎tick
                 # 検知されるため、基準が今の盤面に更新されたtickだけで1回ずらす。画像から見つけた
                 # せり上がり(_unhandled_garbage_rise)は要求のたびに0へ戻るので、そのままずらしてよい。
                 shifted: list[OpenerStep] = []
@@ -4623,7 +4630,7 @@ class AssistWorker(QtCore.QThread):
         opener.recovery_last_valid_at = now
         board = frozenset(_non_garbage_cells(recognition.board))
         result = find_recovery(opener.recovery_snapshot, board, turn)
-        candidate = opener.recovery_gate.accept(result, frame_id=self._tick_serial, trustworthy=True, observed_turn=turn)
+        candidate = opener.recovery_gate.accept(result, frame_id=self._tick_serial, trustworthy=True, observed_turn=turn, now=self._tick_at)
         if candidate is not None:
             next_index = opener.index + candidate.consumed
             rest = [OpenerStep(st.piece, st.cells, st.use_hold, st.spin) for st in candidate.state.remaining]
@@ -4727,12 +4734,14 @@ class AssistWorker(QtCore.QThread):
         """
         if self._opener is not None or self._opener_continuing is not None:
             # テンプレは図と照らし合わせて進めるので、AIへ渡す盤面の乱れに左右されない
-            self._full_row_ticks, self._clearing_since, self._settle_since = 0, None, None
+            self._full_rows.reset()
+            self._clearing_since = self._settle_since = None
             return False
         now = time.monotonic()
         full_rows = any(all(cell is not None for cell in row) for row in recognition.board.grid)
         if next_advanced or self._cc_pending_lock:
-            self._full_row_ticks, self._clearing_since = 0, None
+            self._full_rows.reset()
+            self._clearing_since = None
             if next_advanced:
                 self._settle_since = now
             if not self._ren.started or self._settle_since is None:
@@ -4749,10 +4758,12 @@ class AssistWorker(QtCore.QThread):
             if now - self._clearing_since < self.LINE_CLEAR_TIMEOUT_SEC:
                 return True
             if not full_rows:
-                self._clearing_since, self._full_row_ticks = None, 0
+                self._clearing_since = None
+                self._full_rows.reset()
             return False
-        self._full_row_ticks = self._full_row_ticks + 1 if full_rows else 0
-        if self._full_row_ticks >= 2:  # 1回だけなら光の読み違いかもしれない
+        if not full_rows:
+            self._full_rows.reset()
+        elif self._full_rows.note(self._tick_at):  # 一瞬だけなら光の読み違いかもしれない
             self._clearing_since = now
         return self._clearing_since is not None
 
