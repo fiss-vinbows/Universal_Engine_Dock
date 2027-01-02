@@ -41,6 +41,7 @@ class ChainCount:
     # (全消しの点は最後の段と一緒に入る)。過去の試合の 492 連鎖で再現が当たっていた連鎖数とすべて一致した(2026-12-12)
     score_steps: int = 0
     totals: list[int] = field(default_factory=list)  # 段ごとの、連鎖の点数の合計(合計が増えるたびに1つ)
+    shown_gain: int = 0  # 「a×b」を出した後、まだ合計に入ったのを読んでいない段の点
     gain_before: int = 0  # 数え始める前に、合計が最後に増えた点。始まりに気づくのが遅れると、1段目の点が入っている
 
     @property
@@ -61,6 +62,20 @@ class ChainCount:
         if self.cont_steps and score > 0 and self.actual > score:
             return steps + self.cont_steps
         return steps
+
+    def add_unread_last_step(self) -> bool:
+        """最後の段の「a×b」を読んだのに、合計が増えるのを読む前に確定する時、その段の点を足す。足したら True。
+        再現の連鎖数・点数と、足した後がちょうど合う時だけ足す。
+        (2027-01-01: 正しい 3連鎖 1,000点と全消しを、次の組ぷよが出た時に 2連鎖 360点と確定した)"""
+        if self.replay is None or self.cont_steps or not self.shown_gain:
+            return False
+        if self.replay != (self.score_steps + 1, self.actual + self.shown_gain):
+            return False
+        self.now += self.shown_gain + (ALL_CLEAR_SCORE if self.all_clear else 0)
+        self.shown_gain = 0
+        self.score_steps += 1
+        self.totals.append(self.actual)
+        return True
 
     def add_missed_first_step(self, step_totals: tuple[int, ...]) -> int:
         """1段目の点が「始まる前の合計」に入っていたら、連鎖の点数に戻す。戻した点を返す(戻さなければ 0)。
@@ -168,6 +183,7 @@ class ChainScoreCounter:
             if self.chain is None:
                 return "", None, prev
             self.chain.steps += 1
+            self.chain.shown_gain = reading.step[0] * reading.step[1]
             return "step", self.chain, prev
         self._last_step = None
         cand = self._candidate
@@ -179,6 +195,7 @@ class ChainScoreCounter:
         if self.chain is not None and reading.total >= self.chain.now:
             if reading.total - self.chain.now >= MIN_STEP_SCORE:
                 self.chain.score_steps += 1
+                self.chain.shown_gain = 0
                 self.chain.now = reading.total
                 self.chain.totals.append(self.chain.actual)
             self.chain.now = reading.total

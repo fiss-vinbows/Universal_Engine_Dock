@@ -486,12 +486,13 @@ class PlacedTest(unittest.TestCase):
         return [[(int(m[i]), int(m[i + 1], 16), m[i + 2]) for i in range(0, len(m), 3)] for m in text.split()]
 
     def play(self, taught, matches: int = 1, moves=MOVES, expected=(3, 1000), spoil=None,
-             lost: bool = False, taught_as=None) -> list:  # noqa: ANN001
+             lost: bool = False, taught_as=None, boards=(), logs=None) -> list:  # noqa: ANN001
         """moves の対局を matches 回続けて流し、最後の対局の連鎖中に知らせた値を返す。taught: 教える手番。
         lost: 発火の時に試合が決着し、盤面が消える。taught_as: 実際と違う所を教える手(手番 → マス)。
-        spoil(手番, 点滅で消えて見える時か, 盤面): 読み取った盤面を、演出で読み違えたように変える。"""
+        spoil(手番, 点滅で消えて見える時か, 盤面): 読み取った盤面を、演出で読み違えたように変える。
+        boards: 組ぷよが出た時の盤面を教える手番。logs: 記録を足すリスト。"""
         screen = SimpleNamespace(cells=grid([]), nexts=(), score=ScoreReading(total=0))
-        w = SideWatch("1p", SimpleNamespace(read=lambda *_a: screen.score), lambda _text: None)
+        w = SideWatch("1p", SimpleNamespace(read=lambda *_a: screen.score), (logs if logs is not None else []).append)
         w.begin(0.0)
         player = SimpleNamespace(geometry=lambda: None, next_rects=(0, 1))
         colors = chain_watch.COLOR_LETTERS
@@ -526,6 +527,8 @@ class PlacedTest(unittest.TestCase):
                 show(board, 1.6, -1)  # 盤面が1秒空なら、新しい試合とみなす
                 told.clear()
                 for turn, cells in enumerate(moves):
+                    if turn in boards:
+                        w.learn_board(turn, chain_watch.read_columns(self.columns(board)))
                     show(board, 0.1, turn, pairs[turn][1])
                     if turn in taught:
                         w.learn(turn, chain_watch.read_placement((taught_as or {}).get(turn, cells)))
@@ -552,6 +555,62 @@ class PlacedTest(unittest.TestCase):
                     show(board, 0.4, turn)
         self.assertEqual((k, total), expected)
         return told
+
+    @staticmethod
+    def columns(board: list) -> list[str]:
+        """board に渡す形(列ごとに、下から)。"""
+        return ["".join(chain_watch.BOARD_LETTERS[board[r][c]] for r in range(12, -1, -1) if board[r][c] != "empty") for c in range(6)]
+
+    def test_a_taught_board_needs_no_earlier_hands(self) -> None:
+        """盤面を教われば、最後の手だけで、見えない13段目も始めから数えられる。"""
+        last = len(self.MOVES) - 1
+        self.assertNotEqual(self.play([last])[0], (3, 1000, True))
+        self.assertEqual(self.play([last], boards=[last]), [(3, 1000, True)])
+
+    def test_a_taught_board_is_used_when_the_screen_is_misread(self) -> None:
+        """連鎖に使うぷよが読めないままで、前の手を教わっていなくても、始めから正しい値を知らせる。"""
+        def spoil(turn: int, _popping: bool, cells: list) -> None:
+            if turn >= 30:
+                for r, c in ((11, 3), (10, 3), (9, 4), (8, 5)):
+                    cells[r][c] = "empty"
+
+        moves = self.moves(self.BIG)
+        last = [len(moves) - 1]
+        self.assertNotEqual(self.play(last, moves=moves, expected=(14, 121070), spoil=spoil), self.TOLD)
+        self.assertEqual(self.play(last, moves=moves, expected=(14, 121070), spoil=spoil, boards=last), self.TOLD)
+
+    def test_a_taught_board_is_used_in_the_next_match_too(self) -> None:
+        turns = range(len(self.MOVES))
+        self.assertEqual(self.play(turns, matches=2, boards=turns), [(3, 1000, True)])
+
+    def test_a_taught_board_is_not_used_for_a_hand_put_elsewhere(self) -> None:
+        """教わった所と違う所に落ちた: 教わった盤面を使わず、見えた盤面から数える。"""
+        moves = list(self.MOVES)
+        moves[6], moves[10] = ((1, 0, "R"), (5, 0, "B")), ((4, 0, "R"), (5, 2, "G"))
+        moves[9] = ((5, 1, "B"), (3, 1, "Y"))
+        # 本当は (4, 0) の赤で 2連鎖。6列目の上に縦に置いたと教わった手なら、連鎖しない
+        logs: list[str] = []
+        turns = range(len(moves))
+        told = self.play(turns, moves=moves, expected=(2, 360), boards=turns, logs=logs, taught_as={10: ((5, 2, "R"), (5, 3, "G"))})
+        self.assertEqual(told[-1], (2, 360, False))
+        self.assertTrue([x for x in logs if "教わった盤面は使わない" in x])
+
+    def test_a_board_cleared_by_the_end_of_a_match_is_not_a_chain_with_a_taught_board(self) -> None:
+        turns = range(len(self.MOVES))
+        self.assertEqual(self.play(turns, boards=turns, lost=True), self.play(turns, lost=True))
+
+    def test_hands_put_elsewhere_are_found(self) -> None:
+        start = chain_watch.read_columns(["RRR", "", "", "", "", ""])
+        after = [row[:] for row in start]
+        after[9][0], after[8][0] = R, G  # 1列目に縦に置いたと教わった
+        elsewhere = [row[:] for row in start]
+        elsewhere[12][1], elsewhere[11][1] = R, G
+        for seen, used in ((after, True), (elsewhere, False)):
+            w = SideWatch("1p", _reader(), lambda _text: None)
+            w.begin(0.0)
+            me = w.trackers["self"]
+            me.current_pair, me.chain_before, me.chain_expected = (G, R), seen, None
+            self.assertEqual(w._start_from_taught(me, after, start), used)
 
     def test_a_taught_hidden_puyo_is_counted_from_the_start(self) -> None:
         self.assertEqual(self.play(range(len(self.MOVES)))[0], (3, 1000, True))
@@ -631,6 +690,85 @@ class PlacedTest(unittest.TestCase):
             if k in steps:
                 out.append([["empty"] * 6] + [row[:] for row in board[1:]])
         return out
+
+    # 2027-01-01 の 5連鎖 4,840点。確定盤面は3個読めていない。次は、1段目(黄)が消えた後に見えた盤面
+    UNREAD = ".....# .....# .....P ...P.P ...#PB ..YYPY ..#YBB ..BG## ..BB## ##GGGY ###### ####BP ####BB"
+    SECOND = "...... .....# ....PP ....#P ....PB ...YPY ..BPBB ..BG## ..BB## ##GGGY ###### ####BP ####BB"
+
+    # その組ぷよが出た時の、正しい盤面と、置いた手
+    JOIN_START = "...... .....# ...YPP ...P#P ...#PB ..YYPY ..#YBB ..BG## ..BB## ##GGGY ###### ####BP ####BB"
+    JOIN_HAND = ((2, 8, "Y"), (2, 9, "B"))
+
+    def join(self, missed_total: bool = False, known: bool = True, taught: bool = False) -> tuple[list, list[str]]:
+        """1段目に気づかず、2段目の点滅で見つけた連鎖を最後まで流す。返り値は (知らせた値, 記録)。
+        taught: 発火直前の盤面を教わっている。missed_total: 1段目の合計を読めなかった。known: 置いた手を全部教わっていて、13段目の中身が分かる。"""
+        letters = {v: k for k, v in chain_watch.BOARD_LETTERS.items()}
+        board, second = ([[letters[c] for c in row] for row in rows.split()] for rows in (self.UNREAD, self.SECOND))
+        logs: list[str] = []
+        screen = SimpleNamespace(cells=board, score=ScoreReading(total=3000))
+        w = SideWatch("1p", SimpleNamespace(read=lambda *_a: screen.score), logs.append)
+        w.begin(0.0)
+        w._known_columns = lambda _me: frozenset(range(6) if known else ())
+        me = w.trackers["self"]
+        me.settled, me._settled_count, me.turn, me.last_take_in_reason = board, 48, 19, "stable"
+        me.current_pair, me.next1, me.next2 = (Y, "blue"), ("blue", Y), (G, P)
+        if taught:
+            w.learn_board(19, [[letters[c] for c in row] for row in self.JOIN_START.split()])
+            w.learn(19, chain_watch.read_placement(self.JOIN_HAND))
+        player = SimpleNamespace(geometry=lambda: None, next_rects=(0, 1))
+        told, t = [], 0.0
+
+        def show(cells: list, seconds: float, score: ScoreReading) -> None:
+            nonlocal t
+            screen.cells, screen.score = [["empty"] * 6] + [row[:] for row in cells[1:]], score
+            for _ in range(round(seconds * FPS)):
+                w.read(t, None, player, (0, 0))
+                told.extend(w.take_news())
+                t += 1 / FPS
+
+        def reading(*_a, **_k) -> SimpleNamespace:
+            return SimpleNamespace(cells=screen.cells, pending_garbage=0, eyeless_cells=frozenset(), banner_score=0.0)
+
+        with patch.object(chain_watch, "read_board", reading), \
+                patch.object(chain_watch, "read_next", lambda _f, rect, _o: (me.next1, me.next2)[rect]):
+            show(board, 0.3, ScoreReading(total=3000))
+            show(board, 0.4, ScoreReading(step=(40, 1)))
+            total, cells, k = 3040, second, 1
+            if missed_total:
+                show(second, 0.3, ScoreReading(step=(40, 1)))
+            else:
+                show(second, 0.3, ScoreReading(total=total))
+            while (step := pop_step(cells, k)) is not None:
+                popped = [row[:] for row in cells]
+                for r, c in poppable_cells(cells):
+                    popped[r][c] = "empty"
+                show(cells, 0.2, ScoreReading(step=(40, 4 << k)))
+                show(popped, 0.5, ScoreReading(step=(40, 4 << k)))
+                cells, k, total = step[0], k + 1, total + step[1]
+                show(cells, 0.4, ScoreReading(total=total))
+        self.assertEqual((k, total), (5, 7840))
+        return told, logs
+
+    def test_a_chain_found_at_the_second_step_counts_the_first(self) -> None:
+        told, logs = self.join()
+        self.assertEqual(told, [(5, 4840, True), (5, 4840, False)], "\n".join(logs))
+
+    def test_a_chain_found_late_is_replayed_from_the_taught_board(self) -> None:
+        """1段目の合計を読めず、画面だけでは 4連鎖 2,280点になる時も、教わった盤面から 5連鎖と数える。"""
+        for missed in (False, True):
+            told, logs = self.join(missed_total=missed, known=False, taught=True)
+            self.assertEqual(told, [(5, 4840, True), (5, 4840, False)], "\n".join(logs))
+
+    def test_a_joined_chain_is_not_computed_again(self) -> None:
+        """13段目が分からず、始めは知らせない時も、逆算で 4連鎖 2,280点に戻さない。"""
+        told, logs = self.join(known=False)
+        self.assertEqual(told, [(0, 0, True), (5, 4840, True), (5, 4840, False)])
+        self.assertFalse([x for x in logs if "逆算" in x])
+
+    def test_steps_are_not_added_before_their_total_is_seen(self) -> None:
+        """合計をまだ読んでいない段は足さない(1段目の点滅を見つけた、ふつうの連鎖と区別できない)。"""
+        told, logs = self.join(missed_total=True)
+        self.assertEqual(told[0], (4, 2280, True), "\n".join(logs))
 
     def test_a_hand_only_in_the_hidden_row_is_told_from_the_start(self) -> None:
         w = self.slip_watch(self.RIGHT, {4: 33, 5: 33}, [(5, 12, "Y")])
@@ -823,6 +961,32 @@ class PlacedTest(unittest.TestCase):
         for cells in ([], [(6, 0, "R")], [(0, 13, "R")], [(0, 0, "X")], [(0, 0, "R"), (0, 0, "G")], [(0, 0, "R"), (1, 0, "G"), (2, 0, "B")]):
             with self.subTest(cells), self.assertRaises(ValueError):
                 chain_watch.read_placement(cells)
+
+    def test_boards_of_the_last_match_are_dropped(self) -> None:
+        w = SideWatch("1p", _reader(), lambda _text: None)
+        board = chain_watch.read_columns([""] * 6)
+        for turn in range(8):
+            w.learn_board(turn, board)
+        self.assertEqual(sorted(w._boards), [4, 5, 6, 7])  # 古い物は捨てる
+        w.learn_board(0, board)
+        w.learn(7, chain_watch.read_placement([(0, 0, "R")]))
+        w.learn(0, chain_watch.read_placement([(0, 0, "R")]))  # 盤面が先に届いていても残す
+        self.assertEqual(sorted(w._boards), [0])
+
+    def test_columns_are_read_from_the_bottom(self) -> None:
+        board = chain_watch.read_columns(["RG#", "", "", "", "", "Y" * 13])
+        self.assertEqual([board[r][0] for r in (12, 11, 10, 9)], ["red", "green", "garbage", "empty"])
+        self.assertEqual([board[r][5] for r in range(13)], ["yellow"] * 13)
+        for columns in ([], [""] * 5, ["R" * 14, *[""] * 5], ["X", *[""] * 5], ["R.G", *[""] * 5]):
+            with self.subTest(columns), self.assertRaises(ValueError):
+                chain_watch.read_columns(columns)
+
+    def test_the_watch_passes_boards_to_the_side(self) -> None:
+        w = ChainWatch(WINDOW, ["2p"], None)
+        w.board("1p", 0, ["R", "", "", "", "", ""])  # 読んでいないサイドは無視する
+        w.board("2p", 3, ["R", "", "", "", "", ""])
+        w._step(0.0, blank())
+        self.assertEqual(w._sides["2p"]._boards, {3: chain_watch.read_columns(["R", "", "", "", "", ""])})
 
     def test_the_watch_passes_hands_to_the_side(self) -> None:
         w = ChainWatch(WINDOW, ["2p"], None)

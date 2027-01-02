@@ -360,6 +360,37 @@ class ChainScoreTest(unittest.TestCase):
         self.assertEqual(len(finals), 1, finals)
         self.assertIn(f"再現 1連鎖 40点 + 全消し {ALL_CLEAR_SCORE:,}点 差 +0点", finals[0])
 
+    def _close_before_the_last_total(self, replay: tuple[int, int], all_clear: bool = True) -> list[str]:
+        """3段目の「40×16」まで読み、合計が増えるのを読む前に、次の組ぷよが出た。"""
+        from types import SimpleNamespace as NS
+
+        w = self.worker
+        me = w.trackers["self"] = PlayerTracker()
+        t = self._feed([ScoreReading(total=70)] * 2, 0.0)
+        me.chain_expected = NS(step_totals=(40, 360, 1000), steps=3, score=1000)
+        w._on_self_chain_start()
+        t = self._feed([ScoreReading(step=(40, 1))] + [ScoreReading(total=110)] * 2 + [ScoreReading(step=(40, 8))]
+                       + [ScoreReading(total=430)] * 2 + [ScoreReading(step=(40, 16))], t)
+        me.chain_steps, me.chain_score = replay
+        w._now = t
+        if all_clear:
+            w._note_all_clear_score("self")
+        w._on_self_chain_end(me)
+        w._on_self_spawn(me)
+        return self.logs
+
+    def test_the_last_step_is_counted_before_its_total_is_read(self) -> None:
+        # 2027-01-01: 正しい 3連鎖 1,000点と全消しを、2連鎖 360点と確定した
+        for all_clear, score in ((True, 3100), (False, 1000)):
+            with self.subTest(all_clear=all_clear):
+                self.setUp()
+                logs = self._close_before_the_last_total((3, 1000), all_clear)
+                self.assertEqual(self.worker._self_fire, (3, score, False), logs)
+
+    def test_the_last_step_is_not_counted_when_the_replay_differs(self) -> None:
+        self._close_before_the_last_total((4, 2280))
+        self.assertEqual(self.worker._self_fire, (2, 360, False))
+
     def test_enemy_score_is_not_read_by_default(self) -> None:
         # 両方を支援している時(既定)は、相手の点数欄を読まない(相手側の支援が読んだ値をパネルに出す)
         w = self.worker

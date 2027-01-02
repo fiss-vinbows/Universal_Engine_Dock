@@ -405,6 +405,7 @@ class ChainFireMeter:
             self._finish_chain_score(who, cs, why)
 
     def _finish_chain_score(self, who: str, cs: ChainCount, why: str) -> None:
+        unread = cs.add_unread_last_step()
         actual = cs.actual
         if actual <= 0:
             return
@@ -419,5 +420,5 @@ class ChainFireMeter:
             replay += f"(再現の後の続き {cs.cont_steps}段を足して {cs.replay_steps}連鎖)"
         label = "連鎖の点数" if who == "self" else "相手の連鎖の点数"
         self._log(f"           {label}(ゲームの点数表示): {cs.score_steps}連鎖 {actual:,}点(段の表示 {cs.steps}回) / 再現 {replay}"
-                  + (f" 差 {score - actual:+,}点" if score > 0 else "") + f"(確定: {why})")
+                  + (f" 差 {score - actual:+,}点" if score > 0 else "") + ("・最後の段の合計を読む前なので、段の表示の点を足した" if unread else "") + f"(確定: {why})")
         self._show_chain_score(who, cs, final=True)
