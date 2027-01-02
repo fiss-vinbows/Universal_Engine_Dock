@@ -156,13 +156,14 @@ venv\Scripts\pip install -r requirements.txt
 - ぷよの点数表示を読む数字の見本(`config/puyo_score_digits.npz`) — 自分の録画から `tools/make_puyo_score_digits.py` で作れる。
   無ければ、連鎖の点数は再現だけで出す
 - 思考エンジンの実行ファイル(`engines/`)
-- パフェ(全消し)の探索・ぷよの連鎖の点数計算と追跡・ぷよの画面の読み取りの実行ファイル — [Rust](https://www.rust-lang.org/ja/tools/install) を入れて次を実行すると作れる。無ければ、時間のかかる Python 版を使う
+- パフェ(全消し)の探索・ぷよの連鎖の点数計算と追跡・ぷよとテトリスの画面の読み取り・テトリスの画面の撮影の実行ファイル — [Rust](https://www.rust-lang.org/ja/tools/install) を入れて次を実行すると作れる。無ければ、時間のかかる Python 版を使う
 
   ```powershell
   cargo build --release --manifest-path native/pc-search/Cargo.toml
   cargo build --release --manifest-path native/puyo-chain/Cargo.toml
   cargo build --release --manifest-path native/puyo-vision/Cargo.toml
   cargo build --release --manifest-path native/tetris-vision/Cargo.toml
+  cargo build --release --manifest-path native/screen-capture/Cargo.toml
   ```
 
 ## 構成
@@ -178,6 +179,7 @@ venv\Scripts\pip install -r requirements.txt
 - `native/puyo-chain/` — Rust 製の、ぷよの連鎖の点数計算(盤面からの再現と、見えない13段目の逆算)と、盤面・手番・連鎖の追跡
 - `native/puyo-vision/` — Rust 製の、ぷよの画面の読み取り(マスの色・ネクスト・予告おじゃま・点数の数字)
 - `native/tetris-vision/` — Rust 製の、テトリスの画面の読み取り(盤面のマスの種類・HOLD・NEXT)
+- `native/screen-capture/` — Rust 製の、画面の撮影(DXGI Desktop Duplication。テトリスの読み取りが使う)
 - `tools/build_exe.py` — 配布物の作成(使い方はファイルの先頭)
 
 ## ライセンスと出典

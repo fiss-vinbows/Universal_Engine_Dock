@@ -24,10 +24,10 @@ RECOGNIZE_TIMEOUT_SEC = 5.0
 def _serve(conn) -> None:  # noqa: ANN001
     """子プロセス: 依頼(キャリブレーション, 引数)を受けて、撮影と認識をして結果を返す。None で終わる。"""
     from uedock.games.tetris.recognition import recognize
-    from uedock.capture.screen_capture import ScreenCapture
+    from uedock.capture.tetris_capture import TetrisCapture
 
     conn.send(("ready", None))
-    with ScreenCapture() as capture:
+    with TetrisCapture() as capture:
         while True:
             message = conn.recv()
             if message is None:
@@ -37,7 +37,7 @@ def _serve(conn) -> None:  # noqa: ANN001
             capture.last_grab_ms = 0.0
             try:
                 result = recognize(calibration, capture, **kwargs)
-                timing = (capture.last_grab_ms, (time.perf_counter() - started) * 1000)
+                timing = (capture.last_grab_ms, (time.perf_counter() - started) * 1000, capture.method)
                 conn.send(("ok", result, timing))
             except Exception as exc:  # noqa: BLE001 - 認識失敗の1回で子プロセスを止めない
                 conn.send(("error", repr(exc), None))
@@ -69,11 +69,13 @@ class RecognizerProcess:
         self._conn.recv()  # ("ready", None)
         # (撮影ms, 撮影と認識ms, 依頼から受け取りまでms)。summarize_timings で1行にする
         self.timings: list[tuple[float, float, float]] = []
+        self.capture_method = ""  # 直近の撮影の方法(TetrisCapture.method)
 
     def _receive(self, requested_at: float) -> tuple[str, Any]:
         """子プロセスの返事を受け取り、かかった時間を timings に足す。"""
         status, result, timing = self._conn.recv()
         if timing is not None:
+            self.capture_method = timing[2]
             self.timings.append((timing[0], timing[1], (time.perf_counter() - requested_at) * 1000))
         return status, result
 

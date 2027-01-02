@@ -1,4 +1,4 @@
-"""DXGI Desktop Duplication で画面の一部を取る(録画と、連鎖の点数の読み取り用)。
+"""DXGI Desktop Duplication で画面の一部を取る(録画と、連鎖の点数の読み取り用。テトリスの読み取りは dxgi_native.py の Rust 版)。
 
 mss(GDI の BitBlt)は 2560×1440 を1回取るのに約46ミリ秒かかり、録画が1秒あたり約15枚で止まる。
 Desktop Duplication は GPU にある画面の絵を、必要な所だけ CPU 側へ写すので数ミリ秒で済む。
@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import threading
 import time
+from collections.abc import Callable
 from ctypes import wintypes
 
 import cv2
@@ -230,8 +231,8 @@ class _Output:
             if time.monotonic() >= deadline:
                 raise OSError("Desktop Duplication から画面の絵が届きません")
 
-    def grab(self, area: tuple[int, int, int, int]) -> np.ndarray:
-        """area(左, 上, 幅, 高さ。仮想画面の物理ピクセル)を BGR で返す。"""
+    def grab(self, area: tuple[int, int, int, int], rgb: bool = False) -> np.ndarray:
+        """area(左, 上, 幅, 高さ。仮想画面の物理ピクセル)を BGR(rgb=True なら RGB)で返す。"""
         left, top, width, height = area
         self._update_desktop()
         staging = self._staging_for(width, height)
@@ -247,7 +248,7 @@ class _Output:
             pitch = mapped.RowPitch
             raw = (ctypes.c_ubyte * (pitch * height)).from_address(mapped.pData)
             bgra = np.frombuffer(raw, np.uint8).reshape(height, pitch)[:, :width * 4].reshape(height, width, 4)
-            return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)  # ここで写すので、Unmap の後も使える
+            return cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB if rgb else cv2.COLOR_BGRA2BGR)  # ここで写すので、Unmap の後も使える
         finally:
             _void_method(self.context, _CONTEXT_UNMAP, ctypes.c_void_p, ctypes.c_uint)(staging, 0)
 
@@ -303,22 +304,26 @@ def _outputs() -> list[tuple[ctypes.c_void_p, ctypes.c_void_p, tuple[int, int, i
     return found
 
 
-# 1つのディスプレイの Desktop Duplication は、1つのプロセスに1つしか作れない。録画と連鎖の点数の読み取り(chain_watch.py)が
-# 同時に使えるように、ディスプレイの範囲ごとに1つを分け合う。D3D11 の命令は1度に1つのスレッドからしか出せないので、順番に使う
+# 1つのディスプレイの Desktop Duplication は、1つのプロセスに1つしか作れない。録画・連鎖の点数の読み取り(chain_watch.py)・
+# テトリスの読み取り(tetris_capture.py)が同時に使えるように、ディスプレイの範囲ごとに1つを分け合う(Rust 版と Python 版も
+# 同時には作れないので、先に作られた方を使う)。D3D11 の命令は1度に1つのスレッドからしか出せないので、順番に使う
 _lock = threading.Lock()
-_shared: dict[tuple[int, int, int, int], _Output] = {}
+_shared: dict[tuple[int, int, int, int], object] = {}
 _users: dict[tuple[int, int, int, int], int] = {}
 
 
 class DesktopDuplicationGrabber:
     """area を含むディスプレイの Desktop Duplication で取る。作れない・範囲が2つのディスプレイにまたがる時は OSError。
 
-    録るスレッドの中で作り、そのスレッドだけで使う。別のスレッドが同時に自分の物を使ってもよい。"""
+    録るスレッドの中で作り、そのスレッドだけで使う。別のスレッドが同時に自分の物を使ってもよい。
+    make は、まだ誰も使っていないディスプレイの Desktop Duplication を作る関数((アダプター, ディスプレイ, 範囲) を受け取る)。
+    省くと Python 版(_Output)。"""
 
-    def __init__(self) -> None:
-        self._output: _Output | None = None
+    def __init__(self, make: Callable[..., object] | None = None) -> None:
+        self._make = make
+        self._output = None  # _Output か、同じ使い方の物(dxgi_native.NativeOutput)
 
-    def _output_for(self, area: tuple[int, int, int, int]) -> _Output:
+    def _output_for(self, area: tuple[int, int, int, int]):  # noqa: ANN202
         if self._output is not None and _contains(self._output.rect, area):
             return self._output
         self._leave()
@@ -327,7 +332,7 @@ class DesktopDuplicationGrabber:
             for adapter, output, rect in candidates:
                 if _contains(rect, area):
                     if rect not in _shared:
-                        _shared[rect] = _Output(adapter, output, rect)
+                        _shared[rect] = (self._make or _Output)(adapter, output, rect)
                         _users[rect] = 0
                     _users[rect] += 1
                     self._output = _shared[rect]
@@ -351,6 +356,15 @@ class DesktopDuplicationGrabber:
     def grab(self, area: tuple[int, int, int, int]) -> np.ndarray:
         with _lock:
             return self._output_for(area).grab(area)
+
+    def grab_rgb(self, area: tuple[int, int, int, int]) -> np.ndarray:
+        """grab と同じ範囲を RGB で返す。"""
+        with _lock:
+            return self._output_for(area).grab(area, rgb=True)
+
+    def uses(self, kind: type) -> bool:
+        """今使っている物が kind か(ほかの人が先に作った物を分けてもらっていることがある)。"""
+        return isinstance(self._output, kind)
 
     def close(self) -> None:
         with _lock:

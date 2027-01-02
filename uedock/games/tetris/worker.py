@@ -39,7 +39,8 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from uedock.games.tetris.capture.calibrate import CONFIG_PATH, CalibrationResult, load_calibration, run_calibration
-from uedock.capture.screen_capture import CaptureRegion, ScreenCapture
+from uedock.capture.screen_capture import CaptureRegion
+from uedock.capture.tetris_capture import TetrisCapture
 from uedock import i18n
 from uedock.obs_output import SKIP_PROPERTY as OBS_SKIP_PROPERTY, content_area
 from uedock.games.tetris.engine.board_state import BoardState
@@ -624,7 +625,7 @@ def format_board_debug(recognition: RecognitionResult, best: ColdClearMove | Non
     return header + "\n" + "\n".join(lines)
 
 
-def _grab_calibrated_region(calibration: CalibrationResult, capture: ScreenCapture):
+def _grab_calibrated_region(calibration: CalibrationResult, capture: TetrisCapture):
     """盤面+HOLD+NEXT欄すべてを含む最小矩形(_region_bounds参照)をRGB画像として取得する。
 
     画面録画(暫定機能)用。recognize()内部でも同じ範囲を毎tickキャプチャして
@@ -1946,6 +1947,7 @@ class AssistWorker(QtCore.QThread):
         # 撮影と認識を別のプロセスで行う(src/recognize_process.py)。
         # 1P と 2P を同時に動かす時に使う(同じプロセスでは2人分の認識が取り合いになり、1回 75ms → 約125ms に遅くなった)
         self._separate_recognition = separate_recognition
+        self._capture_method = ""  # 記録に書いた撮影の方法(変わった時だけ書く)
         self._recognizer = None
         # 対局開始時に開幕テンプレ(uedock.games.tetris.engine.openers)を提示するか。
         self._opener_enabled = opener_enabled
@@ -2184,7 +2186,7 @@ class AssistWorker(QtCore.QThread):
         self._running = False
 
     def run(self) -> None:  # noqa: D102 - QThreadの規約通りの名前
-        capture = ScreenCapture()
+        capture = TetrisCapture()
         if self._separate_recognition:
             from uedock.games.tetris.recognize_process import RecognizerProcess
 
@@ -2245,11 +2247,17 @@ class AssistWorker(QtCore.QThread):
                 self._video_writer.release()
                 self._video_writer = None
 
+    def _log_capture_method(self, method: str) -> None:
+        """撮影の方法が変わった時に記録へ書く(DXGI で取れず mss に替わった、などを後から分かるようにする)。"""
+        if self._debug_log_file is not None and method != self._capture_method:
+            self._capture_method = method
+            self._debug_log_file.write(f"----- 画面の撮影={method} -----\n")
+
     def _observed_at(self) -> float:
         """今の読み取りの時刻。「続いているか」(persistence.py)を数えるのに使う。"""
         return time.monotonic()
 
-    def _tick_once(self, capture: ScreenCapture) -> None:
+    def _tick_once(self, capture: TetrisCapture) -> None:
         tick_started = time.perf_counter()
         self._tick_serial += 1
         self._tick_at = self._observed_at()
@@ -2296,6 +2304,7 @@ class AssistWorker(QtCore.QThread):
                 self._debug_log_file.flush()
             recognition = None
         self._record_latency("画像取得と認識", time.perf_counter() - recognize_started)
+        self._log_capture_method(capture.method if self._recognizer is None else self._recognizer.capture_method)
 
         if recognition is None:
             failure_persists = self._recognition_failures.note(self._tick_at)
@@ -3384,7 +3393,7 @@ class AssistWorker(QtCore.QThread):
         if not significant_change:
             self.msleep(self.IDLE_SLEEP_MS)
 
-    def _record_video_frame(self, capture: ScreenCapture) -> None:
+    def _record_video_frame(self, capture: TetrisCapture) -> None:
         """画面録画(暫定機能)。キャリブレーション済みの範囲(盤面+HOLD+NEXT欄)を
         VIDEO_RECORD_FPSで間引きながらself._video_pathへmp4として書き出す。
 

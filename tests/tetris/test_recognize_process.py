@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import unittest
@@ -68,6 +69,17 @@ class TestWorkerUsesChildProcess(unittest.TestCase):
         broken.close.assert_called_once()
         self.assertIsNone(worker._recognizer, "動かない子プロセスを使い続けている")
         self.assertEqual(local.call_count, 2, "子プロセスが動かない時に、このスレッドで認識していない")
+
+    def test_logs_the_capture_method_when_it_changes(self) -> None:
+        worker = self._worker()
+        worker._debug_log_file = io.StringIO()
+        worker._recognizer = MagicMock()
+        worker._recognizer.recognize.return_value = None
+        for method in ("DXGI(Rust)", "DXGI(Rust)", "mss(理由)"):
+            worker._recognizer.capture_method = method
+            worker._tick_once(capture=MagicMock())
+        lines = [line for line in worker._debug_log_file.getvalue().splitlines() if "画面の撮影=" in line]
+        self.assertEqual(lines, ["----- 画面の撮影=DXGI(Rust) -----", "----- 画面の撮影=mss(理由) -----"])
 
 
 if __name__ == "__main__":

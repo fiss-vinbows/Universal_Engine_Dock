@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from uedock.capture.screen_capture import CaptureRegion, ScreenCapture
+from uedock.capture.screen_capture import CaptureRegion
+from uedock.capture.tetris_capture import TetrisCapture
 from uedock.games.tetris.capture.calibrate import CalibrationResult
 from uedock.games.tetris.engine.board_state import BoardState
 from uedock.games.tetris.persistence import CONFIRM_SEC
@@ -645,7 +646,7 @@ class RecognitionResult:
 
 def recognize(
     calibration: CalibrationResult,
-    capture: ScreenCapture,
+    capture: TetrisCapture,
     debug_save_dir: Path | None = None,
     previous_piece_hint: str | None = None,
     previous_settled_top_row_hint: int | None = None,

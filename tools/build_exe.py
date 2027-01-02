@@ -5,8 +5,8 @@
     - KasugAI:  ../TetrisAI/target/release/tetrisai-bot.exe と ../TetrisAI/config/weights/ の重み・styles.toml・weights.json
     - YamaNEKO: ../Puyo-YamaNEKO/engine/bin/yamaneko-bridge.exe と ../Puyo-YamaNEKO/weights/ の重み
     - 継続パフェの計算(pc-odds): ../TetrisAI/native/pc-odds/target/release/pc-odds.exe
-同じく、このリポジトリの中のパフェ探索(pc-search)・連鎖の点数計算と追跡(puyo-chain)・ぷよとテトリスの画面の読み取り(puyo-vision・tetris-vision)が
-ビルド済みであること(native/ のそれぞれで cargo build --release)
+同じく、このリポジトリの中のパフェ探索(pc-search)・連鎖の点数計算と追跡(puyo-chain)・ぷよとテトリスの画面の読み取り(puyo-vision・tetris-vision)・
+テトリスの画面の撮影(screen-capture)がビルド済みであること(native/ のそれぞれで cargo build --release)
 ama と Cold Clear 2 は同梱しない。
 
 セキュリティソフトの誤検知を減らすため、PyInstaller の起動部分(ブートローダー)は手元でビルドしたものを使う。
@@ -62,11 +62,12 @@ ENGINE_FILES: list[tuple[Path, str]] = [
     # 打ち方 alice の重み(KasugAI v1.3.1 Alice。最初の設定で使う)
     (WORK / "TetrisAI" / "config" / "weights" / "alice.toml", "kasugai/alice.toml"),
     (WORK / "TetrisAI" / "native" / "pc-odds" / "target" / "release" / "pc-odds.exe", "pc-odds/pc-odds.exe"),
-    # このリポジトリの中のもの(ライセンスは本体と同じ GPL v3。外部のライブラリは使っていない)
+    # このリポジトリの中のもの(ライセンスは本体と同じ GPL v3。外部のライブラリを使うのは screen-capture だけ。CAPTURE_CRATES)
     (ROOT / "native" / "pc-search" / "target" / "release" / "pc-search.exe", "pc-search/pc-search.exe"),
     (ROOT / "native" / "puyo-chain" / "target" / "release" / "puyo_chain.dll", "puyo-chain/puyo_chain.dll"),
     (ROOT / "native" / "puyo-vision" / "target" / "release" / "puyo_vision.dll", "puyo-vision/puyo_vision.dll"),
     (ROOT / "native" / "tetris-vision" / "target" / "release" / "tetris_vision.dll", "tetris-vision/tetris_vision.dll"),
+    (ROOT / "native" / "screen-capture" / "target" / "release" / "screen_capture.dll", "screen-capture/screen_capture.dll"),
     # YamaNEKO は自分の場所から ../../weights/ を読むので、元と同じ並びで置く。読むのはこの5つだけ。
     # tetris_c4.json は相手がテトリスの時の重みと設定で、無くてもエラーにならず、黙って使われないだけになる
     (WORK / "Puyo-YamaNEKO" / "engine" / "bin" / "yamaneko-bridge.exe", "yamaneko/engine/bin/yamaneko-bridge.exe"),
@@ -81,6 +82,7 @@ ENGINE_DESCRIPTIONS = {
     "puyo_chain.dll": "puyo-chain (Puyo chain score calculator and game tracker)",
     "puyo_vision.dll": "puyo-vision (Puyo screen reader)",
     "tetris_vision.dll": "tetris-vision (Tetris screen reader)",
+    "screen_capture.dll": "screen-capture (screen grabber, DXGI)",
     "yamaneko-bridge.exe": "YamaNEKO (Puyo engine)",
 }
 AUTHOR = "fiss-vinbows"
@@ -100,6 +102,10 @@ KASUGAI_LOCK = WORK / "TetrisAI" / "Cargo.lock"
 KASUGAI_CRATES = ["serde", "serde_core", "serde_json", "serde_spanned", "itoa", "memchr", "zmij", "toml", "toml_datetime", "toml_edit",
                   "toml_write", "winnow", "indexmap", "hashbrown", "equivalent",
                   "rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"]
+# このリポジトリの Rust の部品に入るライブラリ(使っているのは画面の撮影の screen-capture だけ)
+CAPTURE_LOCK = ROOT / "native" / "screen-capture" / "Cargo.lock"
+CAPTURE_CRATES = ["windows", "windows-core", "windows-result", "windows-strings", "windows-link", "windows-collections", "windows-future",
+                  "windows-numerics", "windows-threading"]
 CARGO_SOURCES = Path.home() / ".cargo" / "registry" / "src"
 
 # exe に入れるパッケージと、そのライセンス文の入った dist-info の名前(先頭一致)
@@ -279,8 +285,14 @@ def copy_engine_licenses(target: Path) -> None:
     """同梱する思考エンジンと、その中に入る Rust のライブラリのライセンス文を licenses/ に写す。"""
     for src, name in ENGINE_LICENSES:
         shutil.copy2(src, target / name)
-    versions = {p["name"]: p["version"] for p in tomllib.loads(KASUGAI_LOCK.read_text(encoding="utf-8"))["package"]}
-    for crate in KASUGAI_CRATES:
+    copy_crate_licenses(target, KASUGAI_LOCK, KASUGAI_CRATES)
+    copy_crate_licenses(target, CAPTURE_LOCK, CAPTURE_CRATES)
+
+
+def copy_crate_licenses(target: Path, lock: Path, crates: list[str]) -> None:
+    """Rust のライブラリのライセンス文を、lock(Cargo.lock)の版のソースから写す。"""
+    versions = {p["name"]: p["version"] for p in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]}
+    for crate in crates:
         folders = list(CARGO_SOURCES.glob(f"*/{crate}-{versions[crate]}"))
         files = [f for d in folders for f in sorted(d.iterdir()) if f.is_file() and f.name.upper().startswith(("LICEN", "COPYING", "NOTICE"))]
         if not files:
