@@ -56,7 +56,7 @@ class PlanStep:
 
 @dataclass
 class OverlayDrawData:
-    """1フレーム分の描画内容（solver.BestMoveから変換して渡す）"""
+    """1フレーム分の描画内容（AIの手から変換して渡す）"""
 
     piece: str
     landing_cells: list[tuple[int, int]]  # (row, col) 消去前の着地マス

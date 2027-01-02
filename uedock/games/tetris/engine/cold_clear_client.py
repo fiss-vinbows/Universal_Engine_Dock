@@ -1,6 +1,6 @@
 """Cold Clear 2 (TBP: Tetris Bot Protocol準拠) をサブプロセスとして呼び出すクライアント。
 
-自前の思考ルーチン(evaluator.py, solver.py)はT-spin・Perfect Clear等の
+以前の自前の思考ルーチン(今は無い)はT-spin・Perfect Clear等の
 高度なテクニックを一切考慮できない設計だったため、実戦で磨かれた強豪AIである
 Cold Clear 2 (https://github.com/MinusKelvin/cold-clear-2) を統合する。
 Cold Clear 2はRust製で、標準入出力でJSON(1行1メッセージ)をやり取りする
