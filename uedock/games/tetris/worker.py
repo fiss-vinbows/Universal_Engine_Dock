@@ -98,6 +98,7 @@ from uedock.games.tetris.overlay.renderer import (
 )
 from uedock.games.tetris.vision import vision_native
 from uedock.games.tetris.vision.piece_colors import PIECE_COLORS
+from uedock.games.tetris.vision.shape_matcher import match_piece_shape
 
 OVERLAY_MARGIN = 40
 
@@ -1489,6 +1490,8 @@ class _OpenerRun:
     # 固定を検知してから、盤面が手順どおりになったのをまだ確認できていない
     # 場合の検知時刻。Noneなら確認待ちではない。
     awaiting_since: float | None = None
+    # その固定で置かれたかもしれないミノ(操作ミノと、交換を見落とした時のための HOLD の中身)。空なら分からない。
+    awaiting_pieces: tuple[str | None, ...] = ()
     # 【認識欠落後の復元(uedock.games.tetris.engine.opener_recovery参照)】
     # 最後に確定したテンプレ状態(盤面・残り手順・手番)。手順を進めるたびに更新。
     recovery_snapshot: RecoveryState | None = None
@@ -2136,6 +2139,8 @@ class AssistWorker(QtCore.QThread):
         # 消去の演出を待つための控え(_wait_for_settled_board)
         self._full_rows = Persistence(CONFIRM_SEC)  # 揃った行が見え続けているか
         self._clearing_since: float | None = None
+        self._full_rows_seen_at = 0.0  # 揃った行を最後に見た時刻(行が消え始めた時刻の代わり)
+        self._template_clearing = False  # テンプレ中に、行が消える演出の途中か(新しい提示だけを止める)
         self._settle_since: float | None = None
         self._ren = RenCounter()  # 今続いている REN と B2B(局面を渡し直す時に AI へ伝える)
         # 進行中の開幕テンプレ(_OpenerRun参照)。Noneなら通常どおりAIの提案を出す。
@@ -3052,12 +3057,9 @@ class AssistWorker(QtCore.QThread):
                 elif next_shift is not None:
                     self._opener_locks = None
             self._cc_pending_lock = False
-            self._count_ren(
-                recognition,
-                locked_now=locked_now,
-                pieces=(previous_piece, old_hold_piece, effective_hold_piece) if previous_piece is not None else (),
-            )
-            self._update_opener(recognition, locked_now=locked_now, garbage_rise=garbage_rise)
+            placed_pieces = (previous_piece, old_hold_piece, effective_hold_piece) if previous_piece is not None else ()
+            self._count_ren(recognition, locked_now=locked_now, pieces=placed_pieces)
+            self._update_opener(recognition, locked_now=locked_now, garbage_rise=garbage_rise, pieces=placed_pieces)
             self._unhandled_garbage_rise = 0
             committed_before_lock = self._committed_placement
             committed_tbp_before_lock = self._committed_placement_tbp
@@ -3249,7 +3251,7 @@ class AssistWorker(QtCore.QThread):
             # 以降の検査(実行可能なミノか、物理的に成立するか)は同じように通す。
             best = self._opener.as_move()
 
-        if clearing or landed:
+        if clearing or landed or self._template_clearing:
             best = None  # 置き終わったミノについての答え
 
         if best is not None and best.piece not in _available_pieces(
@@ -3804,7 +3806,9 @@ class AssistWorker(QtCore.QThread):
         # ため生の値をそのまま使う。
         return recognition
 
-    def _update_opener(self, recognition: RecognitionResult, *, locked_now: bool, garbage_rise: int) -> None:
+    def _update_opener(
+        self, recognition: RecognitionResult, *, locked_now: bool, garbage_rise: int, pieces: tuple[str | None, ...] = ()
+    ) -> None:
         """開幕テンプレの開始判定(図の選択)と、固定の検知。
 
         開始: 盤面が空・HOLDが空の手番では、1巡目のミノ順で組めるテンプレを
@@ -3855,6 +3859,7 @@ class AssistWorker(QtCore.QThread):
                 # できないことがあるため、ここでは確認待ちにして毎tick
                 # (_check_opener_progress)確かめる。
                 opener.awaiting_since = time.monotonic()
+                opener.awaiting_pieces = pieces
 
     def _maybe_start_opener(self, recognition: RecognitionResult) -> None:
         """テンプレ・継続パフェが進行中でなければ、始められる図・手順を探す(毎tick)。
@@ -4400,9 +4405,10 @@ class AssistWorker(QtCore.QThread):
         ばかりのミノが光って種類不明・一部未読になっていることがあり、
         厳密な一致で即断すると手順どおりに置いているのにテンプレが中断した。
         「期待するマスがすべて埋まっている」ことを確認できた時点で進め、
-        期待と無関係なマスが1ミノ分以上(4マス以上)埋まったら別の場所に
-        置いたとみなして中断する。どちらも確認できないまま一定時間が過ぎた
-        場合も中断する。Tスピン等でラインが消える手は、消去後の盤面
+        期待と無関係なマスが1ミノ分以上(4マス以上)埋まるか、増えたマスが
+        提示と違う1ミノの形になったら、別の場所に置いたとみなして中断する。
+        図の後の手を先に置いたと分かった時は、残りを組み直して続ける(_rejoin_opener_after_reorder)。
+        どちらも確認できないまま一定時間が過ぎた場合も中断する。Tスピン等でラインが消える手は、消去後の盤面
         (apply_step)と比べる。図を置き終えたら次の図を探す(_update_opener)。
         """
         opener = self._opener
@@ -4488,9 +4494,23 @@ class AssistWorker(QtCore.QThread):
         # ときだけ。おじゃまのせり上がりは確認後に手順の座標をずらす
         # (_update_opener)ので、せり上がりを初めて観測した未確認のtickで
         # 即中断すると、ずらす前に「手順と異なる盤面」になってしまった(迷走砲)。
-        if len(extra) >= 4 and board_confirmed and self._rejoin_opener_after_reorder(opener, actual, recognition):
+        # 提示と一部だけ重なる置き方(縦の I の提示の所に横に置いたなど)は、はみ出しが3マス以下になる。増えたマスが
+        # ちょうど1ミノの形なら、読みかけではなく別の置き方と分かる。時間切れまで待つと、次の1手の提示が抜けた。
+        placed = actual - opener.board
+        as_shown = placed == set(opener.steps[opener.index].cells)  # 提示どおりに置き、そろった行が消えるのを待っている
+        later = self._later_step_on_board(opener, actual) if board_confirmed and not as_shown else None
+        misplaced = (
+            board_confirmed
+            and not as_shown
+            and (
+                later is not None
+                or len(extra) >= 4
+                or (opener.board <= actual and match_piece_shape(placed) is not None)
+            )
+        )
+        if later is not None and self._rejoin_opener_after_reorder(opener, later, recognition):
             return
-        if (len(extra) >= 4 and board_confirmed) or elapsed >= self.OPENER_CONFIRM_TIMEOUT_SEC:
+        if misplaced or elapsed >= self.OPENER_CONFIRM_TIMEOUT_SEC:
             self._log_opener(
                 f"中断(手順と異なる盤面 {elapsed:.1f}秒) 期待={sorted(expected)} 実際={sorted(actual)}"
             )
@@ -4502,34 +4522,49 @@ class AssistWorker(QtCore.QThread):
             if self._opener_locks is not None:
                 self._opener_locks += 1
 
-    def _rejoin_opener_after_reorder(
-        self, opener: _OpenerRun, actual: set[tuple[int, int]], recognition: RecognitionResult
-    ) -> bool:
-        """今の手ではなく、図の後の手を先に置いた(手順の前後)なら、残りを組み直して続ける。
+    @staticmethod
+    def _later_step_on_board(opener: _OpenerRun, actual: set[tuple[int, int]]) -> int | None:
+        """今の手ではなく、図の後の手を先に置いた(手順の前後)盤面なら、その手の番号。
+
+        行が消えない手は、増えたマスがその手と完全に一致する時。行が消える手は、消えて詰まった後の盤面と
+        比べる(消去の光で余計に読めることがあるので、手順どおりに置いた時と同じく、余分は3マスまで許す)。
+        消えた後の盤面だけでは、同じ穴を別のミノで埋めたのと区別できないので、置いたミノの種類も見る。
+        探索したパフェの手順(座標が消去後)は対象外。
+        """
+        if not opener.shift_on_clear:
+            return None
+        found: list[tuple[int, int]] = []  # (余分なマスの数, 手の番号)
+        for k in range(opener.index + 1, len(opener.steps)):
+            cells = opener.steps[k].cells
+            if opener.awaiting_pieces and opener.steps[k].piece not in opener.awaiting_pieces:
+                continue
+            after = apply_step(opener.board, cells)
+            extra = len(actual - after)
+            if after <= actual and extra < (4 if full_rows_after(opener.board, cells) else 1):
+                found.append((extra, k))
+        return min(found)[1] if found else None
+
+    def _rejoin_opener_after_reorder(self, opener: _OpenerRun, done: int, recognition: RecognitionResult) -> bool:
+        """先に置いた図の後の手(done、_later_step_on_board)を済みとして、残りを組み直して続ける。
 
         手順を
         入れ替えても図は変わらないのに、提示の順番どおりでないと「手順と異なる盤面」で中断して
-        テンプレの提示をやめていた。置いたマスが残りのどれかの手と完全に一致し、ラインが消えない
-        ときだけ、その手を済みとして、残りの手を今のミノ順・HOLDで組み直す(plan_form)。
-        組めなければ従来どおり中断する。探索したパフェの手順(座標が消去後)は対象外。
+        テンプレの提示をやめていた。残りの手を今のミノ順・HOLDで組み直す(plan_form)。行が消えたら、残りの手の
+        座標も下へずらす。組めなければ中断する。
         """
-        if not opener.shift_on_clear:
-            return False
-        placed = actual - opener.board
-        done = next(
-            (
-                k
-                for k in range(opener.index + 1, len(opener.steps))
-                if set(opener.steps[k].cells) == placed and opener.board <= actual
-            ),
-            None,
-        )
-        if done is None or full_rows_after(opener.board, opener.steps[done].cells):
-            return False
         hold = recognition.hold_piece if recognition.hold_known else None
         if not recognition.hold_known or self._last_current_piece is None:
             return False
-        rest = [st for i, st in enumerate(opener.steps[opener.index :], opener.index) if i != done]
+        placed_step = opener.steps[done]
+        cleared = full_rows_after(opener.board, placed_step.cells)
+        rest = [
+            dataclass_replace(st, cells=shift_cells_for_clears(st.cells, cleared))
+            for i, st in enumerate(opener.steps[opener.index :], opener.index)
+            if i != done
+        ]
+        if placed_step.spin and _garbage_row_count(recognition.board):
+            # おじゃまがあればパフェは取れないので、Tスピンの後は AI の提示にする(_limit_steps_for_garbage と同じ)
+            rest = rest[: max((i + 1 for i, st in enumerate(rest) if st.spin), default=0)]
         # 残りの手に対応する図のミノ(Tスピンの'U'等の条件を保つ)。座標は今の手順の座標に合わせる。
         items = []
         unused = list(opener.form.items)
@@ -4538,18 +4573,20 @@ class AssistWorker(QtCore.QThread):
             if item is None:
                 return False
             unused.remove(item)
-            items.append(dataclass_replace(item, cells=tuple(st.cells)))
+            # 行をまたいで描かれたミノ(gap_rows)は、間の行がもう消えていれば、つながっていて待たなくてよい
+            rows = {r for r, _c in st.cells}
+            gaps = frozenset(range(min(rows), max(rows) + 1)) - rows
+            items.append(dataclass_replace(item, cells=tuple(st.cells), gap_rows=gaps))
         locks = None if self._opener_locks is None else self._opener_locks + 1
         bag_position = None if locks is None else locks + (1 if hold is not None else 0)
         sequence = self._known_sequence(recognition, hold, bag_position)
         if sequence is None:
             return False
-        new_board = opener.board | set(opener.steps[done].cells)
+        new_board = apply_step(opener.board, placed_step.cells)
         rest_form = OpenerForm(opener.form.section, frozenset(new_board), tuple(items), opener.form.text, opener.form.tuck_pieces)
-        planned = plan_form(rest_form, sequence, hold, placed=set(new_board))
+        planned = plan_form(rest_form, sequence, hold, placed=set(new_board)) if rest else []
         if planned is None:
             return False
-        placed_step = opener.steps[done]
         opener.steps = opener.steps[: opener.index] + [placed_step] + planned
         opener.index += 1
         opener.board = new_board
@@ -4559,7 +4596,7 @@ class AssistWorker(QtCore.QThread):
         if turn is not None:
             opener.recovery_snapshot = self._snapshot_opener(opener, turn)
         self._log_opener(
-            f"手順の前後を受け入れて続行: {placed_step.piece}を先に置いた 残り="
+            f"手順の前後を受け入れて続行: {placed_step.piece}を先に置いた{f'({len(cleared)}行消去)' if cleared else ''} 残り="
             + " ".join(f"{s.piece}{'(H)' if s.use_hold else ''}{'(spin)' if s.spin else ''}" for s in planned)
         )
         if opener.current_step() is None:
@@ -4723,6 +4760,8 @@ class AssistWorker(QtCore.QThread):
     SETTLE_TIMEOUT_SEC = 0.35
     # 行が消え始めてから次の手番になるまでの上限(録画では 0.6〜0.7 秒)。読み違いで止まり続けないための保険
     LINE_CLEAR_TIMEOUT_SEC = 1.2
+    # 揃った行が見えてから消え始めるまでの上限。ミノは着地しても、固定されるまで行は消えない(録画では約 0.5 秒)
+    FULL_ROWS_TIMEOUT_SEC = 2.0
 
     def _wait_for_settled_board(self, recognition: RecognitionResult, next_advanced: bool) -> bool:
         """今の盤面で考えさせても無駄な間(消去の演出中と、その直後の乱れ)ならTrue。
@@ -4730,16 +4769,27 @@ class AssistWorker(QtCore.QThread):
         実機の録画では、行が消えている間に、置き終わったミノがまだ操作ミノのまま何度も考え直し、その答えを
         ブロックに重ねて出していた。次の手番になった直後も、光で8〜14マス読み違えた盤面を渡していた。
         """
-        if self._opener is not None or self._opener_continuing is not None:
-            # テンプレは図と照らし合わせて進めるので、AIへ渡す盤面の乱れに左右されない
-            self._full_rows.reset()
-            self._clearing_since = self._settle_since = None
-            return False
         now = time.monotonic()
         full_rows = any(all(cell is not None for cell in row) for row in recognition.board.grid)
-        if next_advanced or self._cc_pending_lock:
+        opener = self._opener
+        in_template = opener is not None or self._opener_continuing is not None
+        new_turn = next_advanced or self._cc_pending_lock
+        # テンプレの手が置かれ、盤面が手順どおりになるのを待っている間も、見えている揃った行は前の手番の物
+        # (パフェの時は、行が消える前にネクストが進む)
+        if new_turn or (in_template and (opener is None or opener.awaiting_since is not None)):
             self._full_rows.reset()
             self._clearing_since = None
+            self._template_clearing = False
+        elif in_template:
+            # 行が消えると置き終わった手の場所が空き、次の手番になるまで同じ手をもう一度出していた
+            self._template_clearing = self._line_clear_running(full_rows, now)
+        else:
+            self._template_clearing = False
+        if in_template:
+            # テンプレは図と照らし合わせて進めるので、AIへ渡す盤面の乱れに左右されない(提示だけを止める)
+            self._settle_since = None
+            return False
+        if new_turn:
             if next_advanced:
                 self._settle_since = now
             if not self._ren.started or self._settle_since is None:
@@ -4752,8 +4802,16 @@ class AssistWorker(QtCore.QThread):
             pieces = (self._last_current_piece, self._prev_hold_piece, recognition.hold_piece)
             allowed = self.SETTLED_BOARD_MISMATCH if waited >= self.SETTLE_EXACT_SEC else 0
             return self._ren.unexplained(rows_of(recognition.board.grid), pieces) > allowed
+        return self._line_clear_running(full_rows, now)
+
+    def _line_clear_running(self, full_rows: bool, now: float) -> bool:
+        """揃った行が見えてから、次の手番になるまでの間(消去の演出中)か。次の手番になったら呼び出し側が控えを消す。"""
         if self._clearing_since is not None:
-            if now - self._clearing_since < self.LINE_CLEAR_TIMEOUT_SEC:
+            # 着地してから固定されるまでの間も数えると、演出の途中で時間切れになり、置き終えた手の提示が戻った
+            if full_rows and now - self._clearing_since < self.FULL_ROWS_TIMEOUT_SEC:
+                self._full_rows_seen_at = now
+                return True
+            if not full_rows and now - self._full_rows_seen_at < self.LINE_CLEAR_TIMEOUT_SEC:
                 return True
             if not full_rows:
                 self._clearing_since = None
@@ -4762,7 +4820,7 @@ class AssistWorker(QtCore.QThread):
         if not full_rows:
             self._full_rows.reset()
         elif self._full_rows.note(self._tick_at):  # 一瞬だけなら光の読み違いかもしれない
-            self._clearing_since = now
+            self._clearing_since = self._full_rows_seen_at = now
         return self._clearing_since is not None
 
     def _piece_has_landed(self, recognition: RecognitionResult) -> bool:

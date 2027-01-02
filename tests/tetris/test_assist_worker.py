@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1206,6 +1207,20 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         self.cold_clear.advance_thinking.assert_called_once()  # 提示どおりに置いたので、探索を引き継ぐ
         self.assertEqual(self.worker._ren.combo, 1)
 
+    def test_the_wait_for_clearing_lines_counts_from_when_they_start_to_disappear(self) -> None:
+        # 2027-01-02 の実機: 着地から固定まで間があり、揃った行が見えた時から1.2秒を数えると演出の途中で時間切れになった
+        timeout, full_limit = AssistWorker.LINE_CLEAR_TIMEOUT_SEC, AssistWorker.FULL_ROWS_TIMEOUT_SEC
+        running = self.worker._line_clear_running
+        with patch.object(self.worker._full_rows, "note", return_value=True):
+            self.assertTrue(running(True, 1000.0))
+            self.assertTrue(running(True, 1000.5))  # まだ固定されていない
+            self.assertTrue(running(False, 1000.5 + timeout - 0.05), "消え始める前の時間まで数えている")
+            self.assertFalse(running(False, 1000.5 + timeout + 0.05), "消えた後も止まり続けている")
+            # 揃った行を読み違え続けても、止まり続けない
+            self.assertTrue(running(True, 1010.0))
+            self.assertTrue(running(True, 1010.0 + full_limit - 0.05))
+            self.assertFalse(running(True, 1010.0 + full_limit + 0.05))
+
     def test_a_new_turn_waits_until_the_board_is_out_of_the_clear_effect(self) -> None:
         # 実機: 次の手番になった直後は、光で8〜14マス読み違えた盤面をAIへ渡していた
         self.cold_clear.poll_suggestion.return_value = _move("I")
@@ -2056,6 +2071,80 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         remaining = sorted(st.piece for st in worker._opener.steps[3:])
         self.assertEqual(remaining, sorted("SOJZ"))
 
+    # 右に2列ぶんの穴がある盤面。T を穴に入れると下の1行が消え、残りの Z は1行下がる
+    CLEAR_BOARD = frozenset({(19, c) for c in range(10) if c not in (7, 8, 9)} | {(18, 0), (18, 1)})
+    CLEAR_T = ((18, 8), (19, 7), (19, 8), (19, 9))
+    CLEAR_Z = ((17, 2), (17, 3), (18, 3), (18, 4))
+
+    def _clearing_reorder(self, *, garbage=0, after=None, next_queue=("S", "J", "L", "O", "I"), current="Z", ticks=3, step=0.1, pieces=()):
+        """Z→T の手順で、先に T を置いて1行消した盤面を見せる。"""
+        from uedock.games.tetris.worker import _OpenerRun
+        from uedock.games.tetris.engine.openers import FormItem, OpenerForm, OpenerStep, apply_step, choose_opener
+
+        template, _form, _steps = choose_opener(list("ILSTZOJ"))
+        worker, received = self._opener_worker()
+        up = lambda cells: {(r - garbage, c) for r, c in cells}  # noqa: E731
+        t, z = tuple(sorted(up(self.CLEAR_T))), tuple(sorted(up(self.CLEAR_Z)))
+        form = OpenerForm("試験の図", frozenset(up(self.CLEAR_BOARD)), (FormItem("Z", z), FormItem("T", t)), "")
+        worker._opener = _OpenerRun(
+            template=template, form=form, steps=[OpenerStep("Z", z, False, False), OpenerStep("T", t, False, True)], board=up(self.CLEAR_BOARD)
+        )
+        worker._opener.awaiting_since = 1000.0
+        worker._opener.awaiting_pieces = pieces
+        worker._opener_locks = 9
+        cells = apply_step(up(self.CLEAR_BOARD), t) if after is None else after
+        rec = _recognition(current_piece=current, next_queue=next_queue, filled_cells=tuple(cells))
+        for r in range(20 - garbage, 20):
+            for c in range(9):
+                rec.board.grid[r][c] = "GARBAGE"
+        rec = replace(rec, board_key=tuple(tuple(row) for row in rec.board.grid))
+        self.cold_clear.poll_suggestion.return_value = None
+        logs: list[str] = []
+        worker._log_opener = logs.append
+        for i in range(ticks):
+            with patch("uedock.games.tetris.worker.time.monotonic", return_value=1000.0 + step * i):
+                with patch("uedock.games.tetris.worker.recognize", return_value=rec):
+                    worker._tick_once(capture=MagicMock())
+        return worker, received, logs
+
+    def test_placing_a_later_clearing_step_first_keeps_the_template(self) -> None:
+        # 2027-01-02 の実機: Z の前に T で2行消すと、1.6秒の間、消える前の高さに Z の提示が残ってから中断した
+        worker, received, logs = self._clearing_reorder()
+        self.assertIsNotNone(worker._opener, logs)
+        self.assertEqual(worker._opener.index, 1)
+        self.assertEqual(worker._opener_locks, 10)
+        lowered = sorted((r + 1, c) for r, c in self.CLEAR_Z)
+        self.assertEqual(sorted(worker._opener.current_step().cells), lowered, "消えた行のぶん下がっていない")
+        self.assertEqual(sorted(received[-1].landing_cells), lowered)
+
+    def test_a_later_clearing_step_that_cannot_be_continued_is_given_up_at_once(self) -> None:
+        # 残りの Z がどこにも見えないので組めない
+        worker, _received, logs = self._clearing_reorder(current="O", next_queue=("S", "J", "L", "O", "I"))
+        self.assertIsNone(worker._opener, "組めないのに待ち続けている")
+        self.assertTrue(any("中断" in x for x in logs), logs)
+
+    def test_a_later_spin_with_garbage_ends_the_template(self) -> None:
+        # おじゃまがあれば、Tスピンの後は AI の提示にする(手順どおりに置いた時と同じ)
+        worker, _received, logs = self._clearing_reorder(garbage=2)
+        self.assertIsNone(worker._opener)
+        self.assertTrue(worker._opener_spun_with_garbage)
+        self.assertTrue(any("図を置き終えた" in x for x in logs), logs)
+
+    def test_another_piece_clearing_the_same_rows_is_not_taken_for_the_later_step(self) -> None:
+        # 11:26 の録画の再生: 図に無い T で2行消したのを、同じ穴を埋める L を先に置いたと取り違えた
+        worker, _received, _logs = self._clearing_reorder(pieces=("T", "S", "S"))
+        self.assertEqual(worker._opener.index, 1, "置いたミノと合うのに受け入れていない")
+        worker, _received, logs = self._clearing_reorder(pieces=("L", "S", "S"))
+        self.assertFalse(any("先に置いた" in x for x in logs), logs)
+
+    def test_a_partly_read_board_is_not_taken_for_a_later_clearing_step(self) -> None:
+        from uedock.games.tetris.engine.openers import apply_step
+
+        after = sorted(apply_step(set(self.CLEAR_BOARD), self.CLEAR_T))[1:]  # 1マス読めていない
+        worker, _received, logs = self._clearing_reorder(after=after)
+        self.assertIsNotNone(worker._opener, logs)
+        self.assertEqual(worker._opener.index, 0)
+
     def test_placing_a_piece_off_the_form_still_abandons_the_template(self) -> None:
         # 図に無い位置に置いたら従来どおり中断する
         worker, _steps = self._reorder_setup(((16, 4), (17, 4), (17, 5), (18, 4)), "Z", "S", ("O", "J", "L", "T", "I"))
@@ -2174,6 +2263,90 @@ class TestAssistWorkerTickOnce(unittest.TestCase):
         shown = [d for d in received if d is not None]
         self.assertEqual(shown[-1].piece, "L", "AIの提案に戻っていない")
         self.assertIsNone(shown[-1].label)
+
+    def _place_first_opener_piece(self, cells, seconds: float):
+        """はちみつ砲の1手目(横の I を (19, 0)〜(19, 3))の所に cells を置き、seconds 秒見続ける。"""
+        worker, received = self._opener_worker()
+        self.cold_clear.poll_suggestion.return_value = _move("L", landing_cells=[(19, 7), (19, 8), (19, 9), (18, 9)])
+        before = _recognition(current_piece="I", next_queue=("L", "S", "T", "Z", "O"))
+        after = _recognition(current_piece=None, filled_cells=cells, next_queue=("S", "T", "Z", "O", "J"))
+        for now, recognition in [(1000.0, before), (1000.05, before)] + [(1000.5 + i * 0.05, after) for i in range(round(seconds / 0.05) + 1)]:
+            with patch("uedock.games.tetris.worker.time.monotonic", return_value=now):
+                with patch("uedock.games.tetris.worker.recognize", return_value=recognition):
+                    worker._tick_once(capture=MagicMock())
+        return worker, [d for d in received if d is not None]
+
+    def test_opener_placement_overlapping_the_shown_one_is_noticed_at_once(self) -> None:
+        # 2027-01-02 の実機: 縦の I の提示に対して横に置くと1マス重なり、はみ出しが3マスなので「違う置き方」と
+        # みなされず、1.5秒の時間切れまで次の手の提示が出なかった
+        for name, cells in (("1マス重なる", ((19, 3), (19, 4), (19, 5), (19, 6))), ("縦に置いた", ((16, 0), (17, 0), (18, 0), (19, 0)))):
+            with self.subTest(name):
+                worker, shown = self._place_first_opener_piece(cells, 0.2)
+                # 縦に置いた盤面からは、別のテンプレに合流できる
+                self.assertFalse(
+                    worker._opener is not None and worker._opener.template.name_ja == "はちみつ砲",
+                    "違う置き方なのにテンプレの手順を待ち続けている",
+                )
+                self.assertEqual(shown[-1].piece, "L", "次の手の提示が出ていない")
+
+    def test_opener_keeps_waiting_while_the_new_cells_are_not_one_piece(self) -> None:
+        # 着地の光で一部しか読めない時・余計なマスが付いた時は、置き方が違うとは言えない
+        for cells in (((19, 0), (19, 1), (19, 2)), ((19, 0), (19, 1), (19, 2), (17, 2))):
+            with self.subTest(cells):
+                worker, _shown = self._place_first_opener_piece(cells, 0.3)
+                self.assertIsNotNone(worker._opener)
+                self.assertEqual(worker._opener.index, 0)
+
+    def _clear_with_opener(self, frames):
+        """1手目の I で一番下の行がそろうテンプレの途中を作り、(時刻, 埋まったマス, NEXT) を順に見せて、毎回の提示を返す。"""
+        worker, received = self._opener_worker()
+        self.cold_clear.poll_suggestion.return_value = None
+        first = ("L", "S", "T", "Z", "O")
+        for now in (1000.0, 1000.05):
+            with patch("uedock.games.tetris.worker.time.monotonic", return_value=now):
+                with patch("uedock.games.tetris.worker.recognize", return_value=_recognition(current_piece="I", next_queue=first)):
+                    worker._tick_once(capture=MagicMock())
+        worker._opener.board = set(self.ROW_REST) | set(self.ABOVE)
+        out = []
+        for now, cells, queue in frames:
+            with patch("uedock.games.tetris.worker.time.monotonic", return_value=now):
+                with patch("uedock.games.tetris.worker.recognize", return_value=_recognition(current_piece=None, filled_cells=cells, next_queue=queue)):
+                    worker._tick_once(capture=MagicMock())
+            shown = received[-1]
+            out.append(None if shown is None else tuple(sorted(shown.landing_cells)))
+        return worker, out
+
+    I_CELLS = ((19, 0), (19, 1), (19, 2), (19, 3))
+    ROW_REST = tuple((19, c) for c in range(4, 10))  # I を置くとそろう
+    ABOVE = ((18, 8), (18, 9))  # 消えた後に残る
+    ABOVE_FALLEN = ((19, 8), (19, 9))
+
+    def test_placed_opener_step_is_not_shown_again_while_rows_are_clearing(self) -> None:
+        first, second = ("L", "S", "T", "Z", "O"), ("S", "T", "Z", "O", "J")
+        before = self.ROW_REST + self.ABOVE
+        t = 1000.2
+        frames = [(t, before, first), (t + 0.1, before, first)]
+        frames += [(t + 0.2 + i * 0.05, before + self.I_CELLS, first) for i in range(4)]  # 置いた
+        frames += [(t + 0.5 + i * 0.05, self.ABOVE, first) for i in range(8)]  # 行が消え、置いた所がまた空いた
+        frames += [(t + 1.0 + i * 0.05, self.ABOVE_FALLEN, second) for i in range(4)]
+        worker, shown = self._clear_with_opener(frames)
+        self.assertEqual(shown[1], self.I_CELLS, "前提: 置く前は1手目を出している")
+        self.assertNotIn(self.I_CELLS, shown[4:], "置き終わった手をもう一度出している")
+        self.assertEqual(worker._opener.index, 1, "消去の後に手順が進んでいない")
+        self.assertIsNotNone(shown[-1], "次の手番になったのに提示が出ていない")
+
+    def test_next_opener_step_is_shown_as_soon_as_rows_disappear_when_next_moves_first(self) -> None:
+        # パフェの時は、そろった行が消える前にネクストが進む。その行を今の手番の消去と数えると、消えた後も提示が止まる
+        first, second = ("L", "S", "T", "Z", "O"), ("S", "T", "Z", "O", "J")
+        before = self.ROW_REST + self.ABOVE
+        t = 1000.2
+        frames = [(t, before, first), (t + 0.1, before, first)]
+        frames += [(t + 0.2 + i * 0.05, before + self.I_CELLS, second) for i in range(8)]
+        frames += [(t + 0.6 + i * 0.05, self.ABOVE_FALLEN, second) for i in range(4)]
+        worker, shown = self._clear_with_opener(frames)
+        self.assertEqual(worker._opener.index, 1)
+        self.assertIsNotNone(shown[-1], "行が消えた後も提示が止まっている")
+        self.assertNotEqual(shown[-1], self.I_CELLS)
 
     def test_opener_waits_for_a_partially_read_piece_instead_of_aborting(self) -> None:
         # 固定を検知したtickでは置いたばかりのミノが光って
